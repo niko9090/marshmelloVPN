@@ -1,12 +1,12 @@
-# Pubblica RdpManagerVpn (Release, win-x64, self-contained) e compila con Inno Setup l'installer del client VPN:
+# Pubblica RdpManagerVpn (Release, win-x64, self-contained) e compila con Inno Setup l'installer di marshmelloVPN:
 #   dist\RdpManagerVPN-Setup.exe          GENERICO: uguale per tutti i PC, nessun segreto dentro; si configura col file
 #                                         .rdpmconfig (accanto all'installer, /CONFIG="percorso" o dall'icona al primo avvio)
 #   dist\RdpManagerVPN-Setup-<Nome>.exe   modalità vecchia: contiene già il profilo WireGuard di un PC (-Profilo e -Nome)
 #
-# Uso:   powershell -NoProfile -File build-vpn-client.ps1
-#        powershell -NoProfile -File build-vpn-client.ps1 -Profilo <file.conf> -Nome <pc>
-# Il profilo (modalità vecchia) si controlla (campi obbligatori) prima di compilare. wireguard.dll viaggia accanto all'exe
-# (la copia RdpManager.csproj nella pubblicazione, come per RdpManager).
+# Uso:   powershell -NoProfile -File build.ps1
+#        powershell -NoProfile -File build.ps1 -Profilo <file.conf> -Nome <pc>
+# La versione è quella di Directory.Build.props (unico punto). Il profilo (modalità vecchia) si controlla (campi obbligatori)
+# prima di compilare. wireguard.dll viaggia accanto all'exe (la copia MarshmelloVpn.Tunnel.csproj nella pubblicazione).
 
 param(
     [string]$Profilo = '',
@@ -33,9 +33,10 @@ if ($perPc) {
     }
 }
 
-[xml]$csproj = Get-Content -Raw $project
-$version = ($csproj.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ }) | Select-Object -First 1
-if (-not $version) { throw "Versione non trovata in $project" }
+$props = Join-Path $root 'Directory.Build.props'
+[xml]$propsXml = Get-Content -Raw $props
+$version = ($propsXml.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ }) | Select-Object -First 1
+if (-not $version) { throw "Versione non trovata in $props" }
 $version = $version.Trim()
 Write-Host ("marshmelloVPN $version " + $(if ($perPc) { "per '$Nome'" } else { '(installer generico)' }))
 
