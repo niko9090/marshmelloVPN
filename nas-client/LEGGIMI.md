@@ -22,7 +22,7 @@ I NAS con processore a 32 bit (armv7, per esempio alcuni modelli «j» vecchi) n
    (`pwsh scripts/new-client-config.ps1`, oppure sul server
    `docker exec rdpm-sync dotnet rdpm-sync.dll export-client-config --url https://<tuo-dominio>:8443`). Contiene
    l'indirizzo del server, il codice di registrazione, l'endpoint e la chiave pubblica del server.
-2. **Copia sul NAS** questa cartella (`server/nas-client`, intera, con `bin/`) e il file `.rdpmconfig`, per esempio con
+2. **Copia sul NAS** questa cartella (`nas-client`, intera, con `bin/`) e il file `.rdpmconfig`, per esempio con
    **File Station** nella tua cartella home: ti ritrovi `/volume1/homes/TUOUTENTE/nas-client` e
    `/volume1/homes/TUOUTENTE/RdpManager.rdpmconfig`. (Se la cartella home non è attiva, va bene qualunque cartella
    condivisa, per esempio `/volume1/public`.)
@@ -74,7 +74,7 @@ Altri parametri: `--server-interno URL`, `--utente U --password P` (un account e
   l'altro (dalla LAN il nome pubblico spesso non risponde: il router non fa l'hairpin NAT in UDP).
 - **Tunnel morto**: se l'ultimo handshake è più vecchio di **200 s** (o non ce n'è nessuno dopo **2 minuti**, senza
   endpoint LAN) il tunnel viene **ricreato**: porta locale nuova, nome del server risolto di nuovo, endpoint scelto di
-  nuovo. È lo stesso comportamento del servizio Windows (`src/RdpManager/Vpn/VpnServiceLoop.cs`). Se `wireguard-go` si
+  nuovo. È lo stesso comportamento del servizio Windows (`src/RdpManagerVpn/ClientSupervisor.cs`). Se `wireguard-go` si
   ferma, il supervisore lo riaccende; se l'accensione fallisce (rete non pronta, nome non risolto) riprova ogni 15 s.
 
 ## Comandi di tutti i giorni (via SSH)
@@ -193,8 +193,8 @@ ferma se il commit non coincide). `wireguard-go` e `mvpn-helper` sono compilati 
 Docker Desktop).
 
 ```
-bash server/nas-client/build/costruisci-binari.sh             # ricostruisce bin/ (serve solo Docker)
-bash server/nas-client/build/costruisci-binari.sh --verifica  # ricostruisce a parte e confronta con bin/SHA256SUMS
+bash nas-client/build/costruisci-binari.sh             # ricostruisce bin/ (serve solo Docker)
+bash nas-client/build/costruisci-binari.sh --verifica  # ricostruisce a parte e confronta con bin/SHA256SUMS
 ```
 
 Licenze: wireguard-go MIT, wireguard-tools GPL-2.0 (sorgenti ai commit indicati).
@@ -202,8 +202,8 @@ Licenze: wireguard-go MIT, wireguard-tools GPL-2.0 (sorgenti ai commit indicati)
 ### Prove
 
 ```
-bash server/nas-client/test/esegui-test.sh               # tutto (serve Docker)
-bash server/nas-client/test/esegui-test.sh --senza-e2e   # solo shellcheck e prove delle funzioni
+bash nas-client/test/esegui-test.sh               # tutto (serve Docker)
+bash nas-client/test/esegui-test.sh --senza-e2e   # solo shellcheck e prove delle funzioni
 ```
 
 - **shellcheck** su tutti gli script (POSIX `sh` per quelli che girano sul NAS);

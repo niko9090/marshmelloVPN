@@ -27,7 +27,7 @@
 ; Associazione .rdpmconfig: la prende marshmelloVPN solo se nessun altro programma (RdpManager) l'ha già.
 
 #ifndef AppVersion
-  #error Manca la versione: compilare con /DAppVersion=X.Y.Z (vedi build-vpn-client.ps1)
+  #error Manca la versione: compilare con /DAppVersion=X.Y.Z (vedi build.ps1)
 #endif
 #ifndef PublishDir
   #error Manca la cartella della pubblicazione: compilare con /DPublishDir=...

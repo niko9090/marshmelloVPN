@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prove delle funzioni di marshmellovpn.sh senza rete né root: scelta dell'endpoint, file per «wg setconf» e il ciclo
-# del supervisore con orologio finto (stessi casi di tests/RdpManager.Tests/VpnServiceLoopTests.cs).
-#   sh server/nas-client/test/test-unita.sh      (va con sh/ash/dash/bash)
+# del supervisore con orologio finto (casi analoghi a VpnClientSupervisorTests in tests/MarshmelloVpn.Tests/VpnClientTests.cs).
+#   sh nas-client/test/test-unita.sh      (va con sh/ash/dash/bash)
 # shellcheck disable=SC2034,SC2329 # variabili e funzioni finte le usa marshmellovpn.sh
 set -u
 QUI=$(cd "$(dirname "$0")" && pwd)

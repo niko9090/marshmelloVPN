@@ -1,7 +1,8 @@
 # Prova end-to-end del pacchetto per NAS, tutta in locale (nessun server vero, nessun NAS vero):
 #   - wgserver: server WireGuard finto (wireguard-go + wg del pacchetto), 10.66.0.1, sulla «LAN» 172.30.1.10
 #     e su «Internet» 172.30.2.10 (nome pubblico vpn.prova.test);
-#   - rdpm-sync: il server vero di questo repository, nella rete di wgserver (come sul Synology);
+#   - rdpm-sync: il server vero (repository RdpManager, cartella server/rdpm-sync: indicarla con RDPM_SYNC_DIR),
+#     nella rete di wgserver (come sul Synology);
 #   - nas-lan: un «NAS» nella stessa /24 del server -> deve usare l'endpoint LAN;
 #   - nas-fuori: un «NAS» fuori casa -> deve usare l'endpoint pubblico.
 # La lancia test/esegui-e2e.sh.
@@ -51,7 +52,7 @@ services:
     command: ["sh", "/prova/server-wg.sh"]
 
   rdpm-sync:
-    build: ../../../rdpm-sync
+    build: ${RDPM_SYNC_DIR:?imposta RDPM_SYNC_DIR alla cartella server/rdpm-sync del repository RdpManager}
     image: rdpm-sync:prova-nas
     network_mode: "service:wgserver"
     depends_on: [wgserver]
