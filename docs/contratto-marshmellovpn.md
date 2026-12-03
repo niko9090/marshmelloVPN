@@ -1,0 +1,139 @@
+# Contratto di marshmelloVPN (client Windows)
+
+Cosa marshmelloVPN si aspetta dagli altri (server, file di configurazione) e cosa offre agli altri programmi (per esempio
+RdpManager) per capire se è installata, se è collegata e com'è andata l'importazione del tunnel integrato. Tutto ciò che è
+scritto qui è stabile: cambiarlo romperebbe le installazioni esistenti o i programmi che leggono questi dati.
+
+## 1. API HTTP del server
+
+Il server è **rdpm-sync**, nel repository [RdpManager](https://github.com/niko9090/RdpManager) (`server/rdpm-sync`). Il
+riferimento completo è [`docs/sync-server-api.md`](https://github.com/niko9090/RdpManager/blob/main/docs/sync-server-api.md)
+di quel repository. marshmelloVPN usa solo questa parte:
+
+| Chiamata | Uso | Dove |
+|---|---|---|
+| `POST /v1/register` `{"username","password":"<segretoAccesso>","registrationCode"}` | crea l'account del PC (`pc-<nome>`) o quello del file | `SyncHttp.RegisterAsync` |
+| `POST /v1/login` `{"username","password":"<segretoAccesso>","deviceName"}` → `{"token"}` | accesso; il token si salva cifrato (DPAPI) | `SyncHttp.LoginAsync` |
+| `POST /v1/logout` (Bearer) | uscita dall'account | `SyncHttp.LogoutAsync` |
+| `POST /v1/vpn/devices` (Bearer) `{"name","publicKey"}` → `{"name","address","serverPublicKey","endpoint","allowedIPs","dns","persistentKeepalive","lanEndpoint"}` | registrazione del PC nella VPN: al server va solo la chiave **pubblica** | `SyncHttp.RequestVpnDeviceAsync` |
+
+- Errori: corpo JSON `{"error":"<codice>","message":"..."}`; il client decide sempre sul **codice** (`account_exists`,
+  `registration_disabled`, `invalid_registration_code`, `invalid_credentials`, `unauthorized`, `vpn_disabled`...).
+  `401 unauthorized` su `/v1/vpn/devices` = token scaduto: il client rifà il login una volta e riprova.
+- Il segreto di accesso si ricava dalla password con PBKDF2-SHA256 (600 000 iterazioni, sale
+  `SHA256("rdpm-sync/v1/salt/" + utente minuscolo)`) e HKDF (`info = "rdpm-sync/v1/auth"`): vedi
+  `src/MarshmelloVpn.Core/SyncCrypto.cs` e la sezione 2 del contratto del server (vettori di prova). La password non lascia il PC.
+- `lanEndpoint` è facoltativo (server che lo pubblicano): il client lo usa quando il PC è nella LAN del server.
+- Le prove usano un server finto con le stesse risposte (`tests/MarshmelloVpn.Tests/FakeSyncServer.cs`).
+
+## 2. File di configurazione `.rdpmconfig`
+
+JSON leggibile (commenti `//` e virgole finali ammessi, BOM accettato). Lo prepara chi gestisce il server (in RdpManager:
+`scripts/new-client-config.ps1` o `rdpm-sync export-client-config`). Le chiavi che cominciano con `_` sono commenti.
+Contiene segreti (codice di registrazione, a volte una password): non va pubblicato. Parser: `src/MarshmelloVpn.Core/RdpmConfigFile.cs`.
+
+| Campo | Obbligatorio | Significato |
+|---|---|---|
+| `formato` | no | se c'è deve valere `"rdpmconfig"` |
+| `versione` | no | intero; oggi `1` (una versione più nuova viene rifiutata con «aggiorna marshmelloVPN») |
+| `server.url` | sì con `richiediChiaveAlServer` (o `urlInterno`) | indirizzo pubblico HTTPS del server (`https://vpn.example.com:8443`) |
+| `server.urlInterno` | no | indirizzo del server dentro la VPN o in LAN (`http://10.66.0.1:8787`), provato se il primo non risponde |
+| `server.codiceRegistrazione` | no | codice per `POST /v1/register` |
+| `account.utente`, `account.password` | no (o tutti e due o nessuno) | account esistente; senza, il PC se ne crea uno suo (`pc-<nome>`) con password casuale |
+| `vpn.endpoint` | sì | `nome-o-IP:porta` del server WireGuard |
+| `vpn.chiavePubblicaServer` | sì | chiave pubblica WireGuard del server (44 caratteri base64) |
+| `vpn.rete` | no | rete della VPN, predefinita `10.66.0.0/24` |
+| `vpn.allowedIPs` | no | reti instradate nel tunnel (predefinita: `vpn.rete`) |
+| `vpn.dns` | no | uno o più IP separati da virgole |
+| `vpn.keepalive` | no | secondi (0–65535), predefinito 25 |
+| `vpn.richiediChiaveAlServer` | no | `true` = la chiave privata nasce sul PC e il server assegna l'indirizzo (modo normale) |
+| `vpn.indirizzo` | no | indirizzo del PC (CIDR), solo senza richiesta automatica |
+
+Per marshmelloVPN la sezione `vpn` è obbligatoria (un file senza viene rifiutato senza modificare niente). Un file con
+errori viene rifiutato per intero con l'elenco di tutti i problemi. Al posto del JSON si può dare un normale `.conf` WireGuard.
+
+Esempi (finti), letti anche dalle prove (`DocsContractTests`):
+
+- [`tests/fixtures/esempio-codice.rdpmconfig`](../tests/fixtures/esempio-codice.rdpmconfig): solo codice di registrazione,
+  il PC si crea il suo account;
+- [`tests/fixtures/esempio-account.rdpmconfig`](../tests/fixtures/esempio-account.rdpmconfig): con un account esistente.
+
+```json
+{
+  "formato": "rdpmconfig",
+  "versione": 1,
+  "server": { "url": "https://vpn.example.com:8443", "urlInterno": "http://10.66.0.1:8787", "codiceRegistrazione": "..." },
+  "vpn": { "endpoint": "vpn.example.com:51820", "chiavePubblicaServer": "<44 caratteri>", "richiediChiaveAlServer": true }
+}
+```
+
+## 3. Come capire se marshmelloVPN è installata e collegata
+
+Questi nomi non cambiano dalla 1.x (quando il client stava nel repository RdpManager):
+
+| Cosa | Valore |
+|---|---|
+| Servizio Windows | `RdpManagerVpnClient` (nome visualizzato «marshmelloVPN»; `RdpManagerVpn.exe --servizio`, account SYSTEM, avvio automatico). Gli utenti possono leggerne lo stato, avviarlo e fermarlo. |
+| Programma | `RdpManagerVpn.exe` nella cartella d'installazione (`{autopf}\RdpManager VPN`, di solito `C:\Program Files\RdpManager VPN`) |
+| Chiave di disinstallazione | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{3B1E6C52-8A4D-4F0B-9D27-5C61A7E0F4B9}_is1` (vista a 64 bit), con `InstallLocation` (cartella, con la barra finale) e `DisplayVersion` (per esempio `2.0.0`) |
+| Profilo del tunnel | `%ProgramData%\RdpManagerVPN\vpn.conf`, leggibile **solo** da SYSTEM e amministratori (contiene la chiave privata) |
+| Impostazioni | `%ProgramData%\RdpManagerVPN\impostazioni.json` (`AvviaConWindows`, `RiconnettiDaSolo`) |
+| Registro del servizio | `%ProgramData%\RdpManagerVPN\servizio.log` |
+| Avvio dell'icona | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`, valore `RdpManagerVPN` = `"...\RdpManagerVpn.exe" --avvio-automatico` |
+| Adattatore di rete | `RdpManagerVPN` (wireguard-nt) |
+
+### `%ProgramData%\RdpManagerVPN\stato.txt`
+
+Lo scrive il servizio ogni 2 secondi mentre il tunnel è acceso e lo cancella quando si ferma. È **leggibile da tutti gli
+utenti** (la cartella eredita la lettura per Utenti, e l'installazione dà loro anche la modifica per le impostazioni).
+Righe `chiave=valore`, una per riga, separate da `\n`:
+
+| Chiave | Valore |
+|---|---|
+| `handshake` | ultimo handshake col server, FILETIME UTC (intero, centinaia di nanosecondi dal 1601-01-01); `0` = mai |
+| `tx` | byte inviati |
+| `rx` | byte ricevuti |
+| `aggiornato` | quando il servizio ha scritto il file, FILETIME UTC |
+| `avviato` | quando il servizio ha acceso il tunnel, FILETIME UTC (può mancare nei file delle versioni vecchie) |
+
+Esempio: [`tests/fixtures/esempio-stato.txt`](../tests/fixtures/esempio-stato.txt). Lettura consigliata: collegata se il
+servizio è in esecuzione, `handshake` ≠ 0 e più recente di 5 minuti (WireGuard rinnova l'handshake circa ogni 2 minuti con
+keepalive 25 s); file assente = tunnel spento. Le chiavi sconosciute vanno ignorate (se ne potranno aggiungere, sempre con valori interi). Parser:
+`VpnStatus.Parse` in `src/MarshmelloVpn.Tunnel/WireGuardNtStructs.cs`.
+
+## 4. Importazione del tunnel integrato di RdpManager (`/MIGRA=1`)
+
+`RdpManagerVPN-Setup.exe /MIGRA=1` (si può aggiungere `/SILENT /SUPPRESSMSGBOXES /NORESTART`) installa file e servizio senza
+avviarlo e poi esegue `RdpManagerVpn.exe --importa-rdpmanager` (amministratore o SYSTEM). In ordine:
+
+1. se `%ProgramData%\RdpManagerVPN\vpn.conf` c'è già (marshmelloVPN già configurata): ferma e cancella il servizio
+   `RdpManagerVpn`, cancella i vecchi file, avvia `RdpManagerVpnClient`. Fine;
+2. altrimenti, se c'è `%ProgramData%\RdpManager\vpn\RdpManager.conf`: lo copia **così com'è** (anche `LanEndpoint`) in
+   `%ProgramData%\RdpManagerVPN\vpn.conf` con permessi solo per SYSTEM e amministratori;
+3. ferma `RdpManagerVpn` e aspetta che sia fermo; **solo dopo** avvia `RdpManagerVpnClient`;
+4. aspetta fino a 30 secondi un handshake in `stato.txt`;
+5. riuscito: cancella il servizio `RdpManagerVpn`, `RdpManager.conf`, `installato.sha256`, `stato.txt` e
+   `ingresso\RdpManager.conf` di `%ProgramData%\RdpManager\vpn`, scrive `migrato.txt`;
+6. non riuscito: ferma `RdpManagerVpnClient`, toglie il `vpn.conf` copiato (così non riparte da solo al riavvio), riavvia
+   `RdpManagerVpn` se prima era acceso, scrive `migrazione-fallita.txt`.
+
+I due tunnel non sono mai accesi insieme. Codice di uscita del comando: `0` riuscito o già a posto, `1` non riuscito (stato
+di prima ripristinato), `3` niente da importare, `5` senza diritti di amministratore.
+
+Esito in `%ProgramData%\RdpManagerVPN\` (ogni tentativo cancella l'esito precedente), righe `chiave=valore` con `\r\n`:
+
+```
+esito=riuscita            (oppure: non riuscita)
+quando=2026-12-01T09:00:12Z
+motivo=Tunnel di RdpManager importato: marshmelloVPN è collegata.
+```
+
+`migrato.txt` = riuscita (o già configurata), `migrazione-fallita.txt` = non riuscita, con il motivo. Dopo una migrazione
+riuscita RdpManager **non deve** ricreare il suo servizio `RdpManagerVpn`.
+
+## 5. Aggiornamenti
+
+Release su [github.com/niko9090/marshmelloVPN/releases](https://github.com/niko9090/marshmelloVPN/releases), tag `vX.Y.Z`,
+con due allegati: `RdpManagerVPN-Setup.exe` (installer generico) e `SHA256SUMS.txt` (righe `<sha256>  <nome>`). L'icona legge
+`https://api.github.com/repos/niko9090/marshmelloVPN/releases/latest` all'avvio e ogni 12 ore; un installer il cui SHA256
+non coincide con `SHA256SUMS.txt` non viene mai avviato.

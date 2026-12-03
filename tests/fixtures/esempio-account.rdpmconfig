@@ -1,0 +1,12 @@
+{
+  "_commento": "Esempio FINTO di docs/contratto-marshmellovpn.md: con un account esistente (utente e password). Niente di vero.",
+  "formato": "rdpmconfig",
+  "versione": 1,
+  "server": { "url": "https://vpn.example.com:8443" },
+  "account": { "utente": "ufficio-mario", "password": "frase segreta di esempio" },
+  "vpn": {
+    "endpoint": "vpn.example.com:51820",
+    "chiavePubblicaServer": "YW5jaGUtcXVlc3RhLWUtdW5hLWNoaWF2ZS1maW50YSE=",
+    "richiediChiaveAlServer": true
+  }
+}

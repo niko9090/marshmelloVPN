@@ -1,0 +1,18 @@
+{
+  "_commento": "Esempio FINTO di docs/contratto-marshmellovpn.md: solo codice di registrazione, il PC si crea il suo account. Chiave e codice non sono veri.",
+  "formato": "rdpmconfig",
+  "versione": 1,
+  "server": {
+    "url": "https://vpn.example.com:8443",
+    "urlInterno": "http://10.66.0.1:8787",
+    "codiceRegistrazione": "codice-di-esempio-non-vero"
+  },
+  "vpn": {
+    "endpoint": "vpn.example.com:51820",
+    "chiavePubblicaServer": "YW5jaGUtcXVlc3RhLWUtdW5hLWNoaWF2ZS1maW50YSE=",
+    "rete": "10.66.0.0/24",
+    "dns": "10.66.0.1",
+    "keepalive": 25,
+    "richiediChiaveAlServer": true
+  }
+}
