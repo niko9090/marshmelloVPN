@@ -10,7 +10,9 @@ internal static class Program
     private const string RemoveArg = "--rimuovi";
     private const string RemoveAllArg = "--tutto";
     private const string ConfigureArg = "--configura";
+    private const string NoStartArg = "--senza-avvio";
     internal const string ApplyProfileArg = "--applica-profilo";
+    internal const string ImportArg = "--importa-rdpmanager";
 
     [STAThread]
     private static int Main(string[] args)
@@ -28,6 +30,10 @@ internal static class Program
         // il rilancio con UAC resta solo come ultima risorsa (versione portatile, servizio mancante).
         if (args.Length > 0 && (args[0].Equals(InstallArg, StringComparison.OrdinalIgnoreCase) || args[0].Equals(RemoveArg, StringComparison.OrdinalIgnoreCase)))
             return RunAdminCommand(args, exePath, programData);
+
+        // «--importa-rdpmanager»: porta qui il tunnel integrato di RdpManager (lo lancia l'installer con /MIGRA=1, già elevato).
+        if (args.Length > 0 && args[0].Equals(ImportArg, StringComparison.OrdinalIgnoreCase))
+            return IsAdministrator() ? RunImport(programData) : 5;
 
         // «--applica-profilo <file>»: passo con UAC lanciato dall'icona (installa vpn.conf protetto e il servizio).
         if (args.Length > 1 && args[0].Equals(ApplyProfileArg, StringComparison.OrdinalIgnoreCase))
@@ -48,6 +54,11 @@ internal static class Program
         using var single = new Mutex(true, @"Local\RdpManagerVPN.Tray", out bool first);
         if (!first)
             return 0; // l'icona c'è già
+
+        // avvio all'accesso (voce HKLM\...\Run dell'installer, per tutti gli utenti): con «Avvia con Windows» = no l'icona non parte
+        bool atLogon = args.Any(a => a.Equals(TrayAutoStart.Argument, StringComparison.OrdinalIgnoreCase));
+        if (TrayAutoStart.ShouldSkipAtLogon(atLogon, ClientSettings.Load(ClientPaths.Settings(programData))))
+            return 0;
 
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
@@ -79,13 +90,17 @@ internal static class Program
             {
                 ClientServiceInstaller.PrepareDataDirectory(ClientPaths.DataDirectory(programData));
                 installer.Install(exePath);
-                // il servizio parte subito: con «Avvia con Windows» = no non accende nulla, si accende con «Connetti»
-                try
+                // il servizio parte subito: con «Avvia con Windows» = no non accende nulla, si accende con «Connetti».
+                // «--senza-avvio» (installer con /MIGRA=1): non si accende, prima deve fermarsi il tunnel di RdpManager.
+                if (!args.Skip(1).Any(a => a.Equals(NoStartArg, StringComparison.OrdinalIgnoreCase)))
                 {
-                    new MarshmelloVpn.Tunnel.ScControl().Start(ClientPaths.ServiceName); // senza «--manuale»: decidono le impostazioni
-                }
-                catch (InvalidOperationException)
-                {
+                    try
+                    {
+                        new MarshmelloVpn.Tunnel.ScControl().Start(ClientPaths.ServiceName); // senza «--manuale»: decidono le impostazioni
+                    }
+                    catch (InvalidOperationException)
+                    {
+                    }
                 }
             }
             else
@@ -115,6 +130,29 @@ internal static class Program
         {
             return 2;
         }
+    }
+
+    /// <summary>Importazione del tunnel di RdpManager; l'esito va anche nel registro del servizio.</summary>
+    private static int RunImport(string programData)
+    {
+        void Log(string message)
+        {
+            try
+            {
+                Directory.CreateDirectory(ClientPaths.DataDirectory(programData));
+                File.AppendAllText(ClientPaths.Log(programData), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}\r\n");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        var migration = new RdpManagerMigration(new MigrationPaths(programData), new WindowsServiceOps(new ProcessCommandRunner()),
+            () => DateTime.UtcNow, Thread.Sleep, Log)
+        {
+            PrepareDirectory = ClientServiceInstaller.PrepareDataDirectory,
+        };
+        return migration.Run().ExitCode;
     }
 
     private static bool IsAdministrator()

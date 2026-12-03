@@ -1,11 +1,12 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.ComponentModel;
+using MarshmelloVpn.Core;
 using MarshmelloVpn.Tunnel;
 
 namespace RdpManagerVpn;
 
-/// <summary>L'icona nell'area di notifica con il menu: stato, IP, Connetti/Disconnetti, due impostazioni, Esci.</summary>
+/// <summary>L'icona nell'area di notifica con il menu: stato, IP, Connetti/Disconnetti, due impostazioni, aggiornamenti, Esci.</summary>
 internal sealed class TrayApp : ApplicationContext
 {
     private readonly string _programData;
@@ -19,6 +20,14 @@ internal sealed class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _toggleItem = new("Connetti");
     private readonly ToolStripMenuItem _autoStartItem = new("Avvia con Windows") { CheckOnClick = false };
     private readonly ToolStripMenuItem _reconnectItem = new("Riconnetti da solo se cade") { CheckOnClick = false };
+    private readonly ToolStripMenuItem _updateItem = new("Cerca aggiornamenti");
+    private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 60_000 };
+    private readonly HttpClient _http = new();
+    private readonly SelfUpdater _updater;
+    private DateTime? _lastUpdateCheckUtc;
+    private ReleaseInfo? _available;
+    private Version? _notified;
+    private bool _updating;
     private ClientSettings _settings;
     private Icon? _currentIcon;
     private string _lastStateKey = "";
@@ -28,6 +37,7 @@ internal sealed class TrayApp : ApplicationContext
         _programData = programData;
         _exePath = exePath;
         _autoStart = new AutoStartManager(new RegistryRunStore(), exePath);
+        _updater = new SelfUpdater(_http, AppInfo.Version, UpdateDownloader.DefaultFolder, new ElevatedInstallerLauncher());
         _settings = ClientSettings.Load(ClientPaths.Settings(programData));
 
         // la voce di avvio automatico segue sempre le impostazioni (e si corregge se il programma è stato spostato)
@@ -37,7 +47,9 @@ internal sealed class TrayApp : ApplicationContext
         var loadConfigItem = new ToolStripMenuItem("Carica file di configurazione…");
         loadConfigItem.Click += (_, _) => LoadConfigFile();
         menu.Items.AddRange([_statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
-            _autoStartItem, _reconnectItem, new ToolStripSeparator(), new ToolStripMenuItem("Esci", null, (_, _) => ExitApp())]);
+            _autoStartItem, _reconnectItem, new ToolStripSeparator(), _updateItem, new ToolStripSeparator(),
+            new ToolStripMenuItem("Esci", null, (_, _) => ExitApp())]);
+        _updateItem.Click += (_, _) => OnUpdateItem();
         _toggleItem.Click += (_, _) => ToggleConnection();
         _autoStartItem.Click += (_, _) => SetAutoStart(!_settings.AvviaConWindows);
         _reconnectItem.Click += (_, _) => SetReconnect(!_settings.RiconnettiDaSolo);
@@ -46,6 +58,10 @@ internal sealed class TrayApp : ApplicationContext
         _icon.DoubleClick += (_, _) => ToggleConnection();
         _timer.Tick += (_, _) => Refresh();
         _timer.Start();
+        // aggiornamenti: un controllo poco dopo l'avvio, poi ogni 12 ore (il timer guarda ogni minuto se è ora)
+        _icon.BalloonTipClicked += (_, _) => { if (_available is not null) InstallUpdate(_available); };
+        _updateTimer.Tick += (_, _) => { if (SelfUpdater.IsDue(_lastUpdateCheckUtc, DateTime.UtcNow)) CheckForUpdates(manual: false); };
+        _updateTimer.Start();
 
         // all'accesso: se l'utente vuole l'avvio automatico e il servizio è fermo, lo accende
         if (_settings.AvviaConWindows && _control.Exists(ClientPaths.ServiceName) && _control.Query(ClientPaths.ServiceName) == TunnelState.Spento)
@@ -199,7 +215,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         try
         {
-            _autoStart.Apply(enabled);
+            TrayAutoStart.Apply(RegistryRunStore.Machine, _autoStart, enabled);
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
@@ -229,9 +245,93 @@ internal sealed class TrayApp : ApplicationContext
         }
     }
 
+    private void OnUpdateItem()
+    {
+        if (_available is not null)
+            InstallUpdate(_available);
+        else
+            CheckForUpdates(manual: true);
+    }
+
+    /// <summary>
+    /// Controllo dell'ultima release. Automatico: se c'è una versione nuova lo dice una volta con un fumetto e la voce del menu
+    /// diventa «Installa aggiornamento». Dal menu: dice anche «nessun aggiornamento» o «non raggiungibile» e propone di installare.
+    /// </summary>
+    private async void CheckForUpdates(bool manual)
+    {
+        if (_updating)
+            return;
+        _updating = true;
+        _lastUpdateCheckUtc = DateTime.UtcNow;
+        ReleaseInfo? install = null;
+        try
+        {
+            var result = await _updater.CheckAsync();
+            if (result is { Status: UpdateCheckStatus.NewerAvailable, Release: { } release })
+            {
+                _available = release;
+                _updateItem.Text = $"Installa aggiornamento {release.Version.ToString(3)}";
+                if (manual)
+                {
+                    var answer = MessageBox.Show($"È disponibile marshmelloVPN {release.Version.ToString(3)} (questa è la {AppInfo.VersionText}).\n\nInstallarla adesso? Serve l'autorizzazione di amministratore; la VPN si spegne per pochi secondi.",
+                        "marshmelloVPN", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                    if (answer == DialogResult.Yes)
+                        install = release;
+                }
+                else if (_notified != release.Version)
+                {
+                    _notified = release.Version;
+                    _icon.ShowBalloonTip(15000, "marshmelloVPN", $"È disponibile la versione {release.Version.ToString(3)}: fai clic qui (o «Installa aggiornamento» nel menu) per installarla.", ToolTipIcon.Info);
+                }
+            }
+            else if (manual)
+            {
+                MessageBox.Show(result.Status == UpdateCheckStatus.UpToDate
+                        ? $"marshmelloVPN è aggiornata (versione {AppInfo.VersionText})."
+                        : "Non riesco a controllare gli aggiornamenti adesso (rete assente o GitHub non raggiungibile). Riprova più tardi.",
+                    "marshmelloVPN", MessageBoxButtons.OK, result.Status == UpdateCheckStatus.UpToDate ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            }
+        }
+        finally
+        {
+            _updating = false;
+        }
+        if (install is not null)
+            InstallUpdate(install);
+    }
+
+    /// <summary>Scarica e verifica l'installer, lo avvia elevato e silenzioso, poi chiude l'icona (la riapre l'installer).</summary>
+    private async void InstallUpdate(ReleaseInfo release)
+    {
+        if (_updating)
+            return;
+        _updating = true;
+        _updateItem.Enabled = false;
+        _updateItem.Text = "Scaricamento dell'aggiornamento…";
+        try
+        {
+            var result = await _updater.DownloadAndInstallAsync(release);
+            if (result.Status == SelfUpdateStatus.Started)
+            {
+                ExitApp();
+                return;
+            }
+            MessageBox.Show(result.Message, "marshmelloVPN", MessageBoxButtons.OK,
+                result.Status == SelfUpdateStatus.Declined ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _updating = false;
+            _updateItem.Enabled = true;
+            _updateItem.Text = _available is { } a ? $"Installa aggiornamento {a.Version.ToString(3)}" : "Cerca aggiornamenti";
+        }
+    }
+
     private void ExitApp()
     {
         _timer.Stop();
+        _updateTimer.Stop();
+        _updateTimer.Dispose();
         _icon.Visible = false;
         _icon.Dispose();
         _currentIcon?.Dispose();
