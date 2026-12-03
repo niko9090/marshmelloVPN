@@ -1,5 +1,3 @@
-using MarshmelloVpn.Core;
-
 namespace MarshmelloVpn.Tests;
 
 /// <summary>
@@ -11,36 +9,13 @@ public class MarshmelloVpnNameTests
     private const string Name = "marshmelloVPN";
 
     [Fact]
-    public void Lo_stato_della_ricerca_reti_usa_il_nome_nuovo()
-    {
-        var off = new AdapterCard("RdpManager", "WireGuard Tunnel", NetworkKind.WireGuard, false, null, 0);
-        var headline = NetworkOverview.Build([], [off]).Headline;
-        Assert.StartsWith(Name + " NON COLLEGATA", headline);
-        Assert.Equal(Name, NetworkOverview.VpnLabel);
-        // il nome dell'interfaccia WireGuard non cambia
-        Assert.Contains("«RdpManager»", headline);
-    }
-
-    [Fact]
-    public void Menu_e_finestre_di_Windows_si_chiamano_marshmelloVPN()
-    {
-        var menu = File.ReadAllText(RepoFile("src/RdpManager/UI/MainForm.cs"));
-        Assert.Contains("\"&marshmelloVPN (WireGuard)…\"", menu);
-        Assert.Contains("\"&Plancia\"", menu);
-        Assert.Contains("Text = \"marshmelloVPN (WireGuard)\";", File.ReadAllText(RepoFile("src/RdpManager/UI/VpnForm.cs")));
-        Assert.Contains("\"Plancia marshmelloVPN\"", File.ReadAllText(RepoFile("src/RdpManager/UI/VpnDashboardForm.cs")));
-    }
-
-    [Fact]
-    public void Gli_installer_mostrano_il_nome_nuovo_ma_tengono_AppId_e_nomi_dei_file()
+    public void L_installer_mostra_il_nome_nuovo_ma_tiene_AppId_e_nomi_dei_file()
     {
         var vpn = File.ReadAllText(RepoFile("installer/RdpManagerVpn.iss"));
         Assert.Contains("#define AppName \"marshmelloVPN\"", vpn);
         Assert.Contains("AppId={{3B1E6C52-8A4D-4F0B-9D27-5C61A7E0F4B9}", vpn);
         Assert.Contains("OutputBaseFilename=RdpManagerVPN-Setup", vpn);
         Assert.Contains("ValueName: \"RdpManagerVPN\"", vpn);
-        var main = File.ReadAllText(RepoFile("installer/RdpManager.iss"));
-        Assert.Contains("Gestore marshmelloVPN", main);
     }
 
     [Fact]
@@ -60,7 +35,7 @@ public class MarshmelloVpnNameTests
     private static string RepoFile(string relative)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "installer", "RdpManager.iss")))
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "installer", "RdpManagerVpn.iss")))
             dir = dir.Parent;
         return Path.Combine(dir?.FullName ?? throw new InvalidOperationException("repository non trovato"), relative);
     }

@@ -172,29 +172,4 @@ public class RdpmConfigFileTests
             Directory.Delete(dir, true);
         }
     }
-
-    [Fact]
-    public void Il_comando_del_server_produce_un_file_che_l_app_legge()
-    {
-        var options = new RdpmSync.SyncOptions
-        {
-            VpnEndpoint = "vpn.example.com:51820", VpnServerPublicKey = ServerKey, RegistrationCode = "codice-vero", VpnDns = "10.66.0.1",
-        };
-        var (json, errors) = RdpmSync.ClientConfigExport.Build(options, "https://vpn.example.com:8443", null, null, null);
-        Assert.Empty(errors);
-        var f = RdpmConfigFile.Parse(json!);
-        Assert.Equal("https://vpn.example.com:8443/", f.ServerUrl);
-        Assert.Equal("http://10.66.0.1:8787/", f.ServerUrlInside);
-        Assert.Equal("codice-vero", f.RegistrationCode);
-        Assert.Equal(ServerKey, f.Vpn!.ServerPublicKey);
-        Assert.True(f.Vpn.RequestKeyFromServer);
-
-        var (none, why) = RdpmSync.ClientConfigExport.Build(new RdpmSync.SyncOptions(), "https://x.example.com", null, null, null);
-        Assert.Null(none);
-        Assert.True(why.Count >= 2);
-        // la riga di comando del server stampa lo stesso file
-        var output = new StringWriter();
-        Assert.Equal(0, RdpmSync.Cli.Run(["export-client-config", "--url", "https://vpn.example.com:8443"], options, null, output));
-        Assert.Equal(json, output.ToString());
-    }
 }

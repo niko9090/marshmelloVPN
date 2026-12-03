@@ -1,28 +1,16 @@
 using System.Security.AccessControl;
-using Microsoft.Extensions.Hosting;
 using MarshmelloVpn.Core;
 using RdpManagerVpn;
 
 namespace MarshmelloVpn.Tests;
 
 /// <summary>
-/// RdpManager VPN (client senza RdpManager): applica il file .rdpmconfig con il codice di RdpManager. Server vero in-process con
-/// WireGuard finto e installer del profilo finto: nessun servizio vero, nessuna scrittura in ProgramData.
+/// marshmelloVPN applica il file .rdpmconfig: server finto in-process (<see cref="FakeSyncServer"/>, contratto rdpm-sync) e
+/// installer del profilo finto: nessun servizio vero, nessuna scrittura in ProgramData.
 /// </summary>
 public class ClientConfigApplierTests : IAsyncLifetime
 {
     private static readonly string ServerKey = RdpmConfigFileTests.ServerKey;
-
-    private sealed class FakeWg : RdpmSync.IWireGuardPeers
-    {
-        public List<RdpmSync.WgPeer> Peers { get; private set; } = [];
-        public IReadOnlyCollection<string> ReservedAddresses() => [];
-        public Task ApplyAsync(IReadOnlyCollection<RdpmSync.WgPeer> desired, CancellationToken ct = default)
-        {
-            Peers = desired.ToList();
-            return Task.CompletedTask;
-        }
-    }
 
     private sealed class FakeInstaller : IClientProfileInstaller
     {
@@ -37,35 +25,28 @@ public class ClientConfigApplierTests : IAsyncLifetime
     }
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "rdpm-vpnclient-" + Guid.NewGuid().ToString("N"));
-    private readonly FakeWg _wg = new();
     private readonly FakeInstaller _installer = new();
-    private Microsoft.AspNetCore.Builder.WebApplication _app = null!;
+    private FakeSyncServer _server = null!;
     private string _url = "";
 
     private string Work => Path.Combine(_dir, "lavoro");
 
-    public Task InitializeAsync()
+    public async Task InitializeAsync()
     {
         Directory.CreateDirectory(_dir);
-        var options = new RdpmSync.SyncOptions
+        _server = await new FakeSyncServer
         {
-            DatabasePath = Path.Combine(_dir, "db.sqlite"),
-            ServerHashIterations = 1000,
             RegistrationCode = "codice-di-prova",
-            VpnServerPublicKey = ServerKey,
-            VpnEndpoint = "vpn.example.com:51820",
-            VpnDns = "10.66.0.1",
-        };
-        _app = RdpmSync.SyncApp.Build(options, null, "http://127.0.0.1:0", _wg);
-        _app.Start();
-        _url = _app.Urls.First();
-        return Task.CompletedTask;
+            ServerPublicKey = ServerKey,
+            Endpoint = "vpn.example.com:51820",
+            Dns = "10.66.0.1",
+        }.StartAsync();
+        _url = _server.Url;
     }
 
     public async Task DisposeAsync()
     {
-        await _app.StopAsync();
-        await _app.DisposeAsync();
+        await _server.DisposeAsync();
         try { Directory.Delete(_dir, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
@@ -98,7 +79,7 @@ public class ClientConfigApplierTests : IAsyncLifetime
         Assert.Equal(ServerKey, config.PeerPublicKey);
 
         // al server è andata solo la chiave pubblica; la privata resta sul PC (cifrata, nella cartella privata)
-        var peer = Assert.Single(_wg.Peers);
+        var peer = Assert.Single(_server.Peers);
         Assert.Equal(WireGuardKeys.PublicKeyFromPrivate(config.PrivateKey), peer.PublicKey);
         Assert.DoesNotContain(config.PrivateKey, File.ReadAllText(Path.Combine(Work, ClientConfigApplier.ProfileFileName)));
         Assert.Contains("riservati", report.Text); // il file ha segreti: avviso a cancellarlo
@@ -111,7 +92,7 @@ public class ClientConfigApplierTests : IAsyncLifetime
 
         Assert.True(report.Complete, report.Text);
         Assert.Single(_installer.Installed);
-        Assert.Single(_wg.Peers);
+        Assert.Single(_server.Peers);
         using var sync = new SyncService(Path.Combine(Work, ClientConfigApplier.AccountFileName), 1000);
         Assert.True(sync.SignedIn);
         Assert.Equal("pc-magazzino-2", sync.State.Username);
@@ -120,7 +101,7 @@ public class ClientConfigApplierTests : IAsyncLifetime
         var again = await ClientConfigApplier.ApplyFileAsync(ValidFile(account: false), Work, _installer, "Magazzino 2");
         Assert.True(again.Complete, again.Text);
         Assert.Equal(_installer.Installed[0].Address, _installer.Installed[1].Address);
-        Assert.Single(_wg.Peers);
+        Assert.Single(_server.Peers);
     }
 
     [Fact]
@@ -136,7 +117,7 @@ public class ClientConfigApplierTests : IAsyncLifetime
         Assert.True(ex.Errors.Count >= 3, ex.Message);
         Assert.Empty(_installer.Installed);
         Assert.False(Directory.Exists(Work));
-        Assert.Empty(_wg.Peers);
+        Assert.Empty(_server.Peers);
     }
 
     [Fact]

@@ -149,15 +149,4 @@ public class VpnLanEndpointTests
         Assert.Null(old!.StartedUtc);
         Assert.False(old.ServerUnreachable(T0.AddHours(1), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5))); // senza avvio non si sa
     }
-
-    [Fact]
-    public void Panoramica_SchedaAccesaMaServerSenzaRisposta_NonCollegata()
-    {
-        var wg = new AdapterInfo("RdpManager", "RdpManager Tunnel", System.Net.NetworkInformation.NetworkInterfaceType.Unknown, IPAddress.Parse("10.66.0.2"), 32, NetworkKind.WireGuard);
-        Assert.True(NetworkOverview.Build([wg]).VpnConnected);
-        var bad = NetworkOverview.Build([wg], null, serverUnreachable: true);
-        Assert.False(bad.VpnConnected);
-        Assert.Contains("NON COLLEGATA", bad.Headline);
-        Assert.Contains("non risponde", bad.Headline);
-    }
 }
