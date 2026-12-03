@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Motore del tunnel: wireguard-nt (wireguard.dll ufficiale, firmata WireGuard LLC, in dll\amd64: vedi LEGGIMI.txt),
+    indirizzo e rotte con iphlpapi, stato del servizio Windows. La dll finisce accanto a RdpManagerVpn.exe.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>MarshmelloVpn.Tunnel</RootNamespace>
+    <AssemblyName>MarshmelloVpn.Tunnel</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MarshmelloVpn.Core\MarshmelloVpn.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="dll\amd64\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RdpManagerVpn" />
+    <InternalsVisibleTo Include="MarshmelloVpn.Tests" />
+  </ItemGroup>
+
+</Project>

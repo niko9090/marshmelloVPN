@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Nucleo del client: configurazione WireGuard e chiavi, file .rdpmconfig, accesso al server (registrazione, accesso,
+    richiesta della VPN), profilo cifrato con DPAPI, controllo e scaricamento degli aggiornamenti. Niente interfaccia.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>MarshmelloVpn.Core</RootNamespace>
+    <AssemblyName>MarshmelloVpn.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MarshmelloVpn.Tunnel" />
+    <InternalsVisibleTo Include="RdpManagerVpn" />
+    <InternalsVisibleTo Include="MarshmelloVpn.Tests" />
+  </ItemGroup>
+
+</Project>

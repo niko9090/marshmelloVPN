@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>Implementazione Windows di <see cref="ISecretStore"/>: DPAPI, ambito utente corrente.</summary>
 public sealed class DpapiSecretStore : ISecretStore

@@ -1,7 +1,7 @@
-using RdpManager.Core;
-using RdpManager.Vpn;
+using MarshmelloVpn.Core;
+using MarshmelloVpn.Tunnel;
 
-namespace RdpManager.Tests;
+namespace MarshmelloVpn.Tests;
 
 public class WireGuardKeysTests
 {

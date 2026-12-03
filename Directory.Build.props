@@ -1,0 +1,22 @@
+<Project>
+  <!--
+    Versione di marshmelloVPN: UNICO punto (la cambia scripts/release.ps1 prima del tag vX.Y.Z).
+    Vale per tutti i progetti (client, Core, Tunnel, prove); l'installer la legge da qui (build.ps1).
+  -->
+  <PropertyGroup>
+    <Version>2.0.0</Version>
+    <AssemblyVersion>$(Version).0</AssemblyVersion>
+    <FileVersion>$(Version).0</FileVersion>
+    <!-- Versione del prodotto pulita ("2.0.0"), senza l'hash del commit aggiunto dall'SDK. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- Niente Source Link: la compilazione dipende solo dal codice (un commit di sola documentazione non ricompila nulla). -->
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <Company>niko9090</Company>
+    <Product>marshmelloVPN</Product>
+    <Copyright>Copyright © 2026 niko9090 - https://github.com/niko9090/marshmelloVPN</Copyright>
+    <NeutralLanguage>it-IT</NeutralLanguage>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>

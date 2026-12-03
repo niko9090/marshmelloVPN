@@ -1,10 +1,10 @@
 using System.Drawing;
 using System.Windows.Forms;
 using System.Xml.Linq;
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 using RdpManager.UI;
 
-namespace RdpManager.Tests;
+namespace MarshmelloVpn.Tests;
 
 /// <summary>
 /// L'icona dell'app (1.10.x): file .ico a più dimensioni, dichiarato nei csproj e negli installer, incorporato nella dll;

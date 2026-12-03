@@ -1,6 +1,6 @@
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 
-namespace RdpManager.Tests;
+namespace MarshmelloVpn.Tests;
 
 /// <summary>
 /// Il nome del prodotto VPN che l'utente vede è «marshmelloVPN» (tutto minuscolo tranne «VPN»). Gli identificatori

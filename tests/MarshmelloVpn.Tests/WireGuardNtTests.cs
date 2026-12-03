@@ -2,10 +2,10 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
-using RdpManager.Core;
-using RdpManager.Vpn;
+using MarshmelloVpn.Core;
+using MarshmelloVpn.Tunnel;
 
-namespace RdpManager.Tests;
+namespace MarshmelloVpn.Tests;
 
 /// <summary>
 /// Prova con il driver wireguard-nt vero: crea un adattatore, quindi installa il driver e richiede l'amministratore.

@@ -1,7 +1,7 @@
 using System.Numerics;
 using System.Security.Cryptography;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>
 /// Chiavi WireGuard (Curve25519, 32 byte in base64). .NET 8 non ha X25519 nativo: la scalare-moltiplicazione è

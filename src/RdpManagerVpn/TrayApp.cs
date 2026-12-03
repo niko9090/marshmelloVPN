@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.ComponentModel;
-using RdpManager.Vpn;
+using MarshmelloVpn.Tunnel;
 
 namespace RdpManagerVpn;
 

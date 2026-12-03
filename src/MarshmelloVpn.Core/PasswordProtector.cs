@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>Cifratura delle password tramite <see cref="ISecretStore"/> (su Windows DPAPI, ambito utente corrente).</summary>
 public static class PasswordProtector

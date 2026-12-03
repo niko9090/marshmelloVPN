@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>
 /// File di configurazione del client (<c>rdpmanager-config.json</c>): indirizzo del server, codice di registrazione ed
@@ -11,7 +11,7 @@ public sealed record ClientConfig(string ServerUrl, string RegistrationCode, str
 {
     public const string FileName = "rdpmanager-config.json";
 
-    /// <summary>Cartella dei dati dell'app (<c>%APPDATA%\RdpManager</c>).</summary>
+    /// <summary>Cartella dei dati dell'app (<c>%APPDATA%\RdpManagerVPN</c>; il client VPN indica sempre la sua cartella).</summary>
     public static string DataFolder => AppPaths.ConfigFolder;
 
     /// <exception cref="FormatException">Il testo non è un file di configurazione valido.</exception>
@@ -57,24 +57,5 @@ public sealed record ClientConfig(string ServerUrl, string RegistrationCode, str
         catch (IOException ex) { throw new FormatException("Non riesco a leggere il file: " + ex.Message, ex); }
         catch (UnauthorizedAccessException ex) { throw new FormatException("Non riesco a leggere il file: " + ex.Message, ex); }
         return Parse(text);
-    }
-
-    /// <summary>Cerca il file accanto all'eseguibile e poi nella cartella dei dati; null se non c'è o non è valido.</summary>
-    public static ClientConfig? FindDefault(string? exeFolder = null, string? dataFolder = null)
-    {
-        foreach (var folder in new[] { exeFolder ?? AppContext.BaseDirectory, dataFolder ?? DataFolder })
-        {
-            if (folder.Length == 0)
-                continue; // cartella esclusa (per esempio «solo i dati dell'app»)
-            var path = Path.Combine(folder, FileName);
-            if (!File.Exists(path))
-                continue;
-            try { return Load(path); }
-            catch (Exception ex) when (ex is FormatException or FileNotFoundException)
-            {
-                AppLog.Default?.Warning($"Configurazione ignorata ({path}): {ex.Message}");
-            }
-        }
-        return null;
     }
 }

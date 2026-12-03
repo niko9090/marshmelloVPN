@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
-using RdpManager.Core;
-using RdpManager.Vpn;
+using MarshmelloVpn.Core;
+using MarshmelloVpn.Tunnel;
 
 namespace RdpManagerVpn;
 

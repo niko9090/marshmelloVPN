@@ -1,10 +1,8 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 
-namespace RdpManager.Vpn;
+namespace MarshmelloVpn.Tunnel;
 
 /// <summary>Presenza di wireguard.dll (wireguard-nt ufficiale) accanto al programma.</summary>
 internal static class WireGuardNative
@@ -135,77 +133,6 @@ public sealed class ScControl : IVpnServiceControl
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseServiceHandle(IntPtr handle);
-}
-
-/// <summary>Creazione e rimozione dei servizi con sc.exe: solo da processo elevato (l'assistente <see cref="VpnHelper"/>).</summary>
-public sealed class ScServiceManager : IServiceManager
-{
-    // SDDL: SYSTEM e amministratori tutto; gli utenti interattivi leggono lo stato, avviano e fermano il servizio.
-    private const string Sddl = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;LCRPWPLORC;;;IU)";
-
-    private readonly ScControl _control = new();
-
-    public TunnelState Query(string serviceName) => _control.Query(serviceName);
-
-    public bool Exists(string serviceName) => _control.Exists(serviceName);
-
-    public void Create(string serviceName, string displayName, string binaryPathWithArgs)
-        => Require(Sc("create", serviceName, "binPath=", binaryPathWithArgs, "start=", "demand", "DisplayName=", displayName,
-            "depend=", "Nsi/TcpIp"), "create");
-
-    public void GrantUserControl(string serviceName) => Require(Sc("sdset", serviceName, Sddl), "sdset");
-
-    public void Start(string serviceName) => _control.Start(serviceName);
-
-    public void Stop(string serviceName) => _control.Stop(serviceName);
-
-    public void Delete(string serviceName) => Require(Sc("delete", serviceName), "delete");
-
-    private static void Require(int code, string verb)
-    {
-        if (code != 0)
-            throw new InvalidOperationException($"sc {verb} non riuscito (codice {code}).");
-    }
-
-    private static int Sc(params string[] args)
-    {
-        var psi = new ProcessStartInfo("sc.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
-        foreach (var a in args)
-            psi.ArgumentList.Add(a);
-        using var p = Process.Start(psi) ?? throw new InvalidOperationException("sc.exe non si avvia.");
-        p.StandardOutput.ReadToEnd();
-        p.WaitForExit();
-        return p.ExitCode;
-    }
-}
-
-/// <summary>
-/// Rilancia RdpManager.exe con UAC (verbo runas): ultima risorsa, solo per la prima registrazione del servizio, per rimuoverlo
-/// o se il servizio e la cartella d'ingresso (<see cref="VpnInbox"/>) non ci sono. Accendere, spegnere e cambiare configurazione
-/// con il servizio installato passano dai permessi dati all'installazione e non arrivano qui.
-/// </summary>
-public sealed class ProcessElevator(string exePath) : IVpnElevator
-{
-    public int RunHelper(IReadOnlyList<string> args)
-    {
-        var psi = new ProcessStartInfo(exePath)
-        {
-            UseShellExecute = true,
-            Verb = "runas",
-            WindowStyle = ProcessWindowStyle.Hidden,
-            Arguments = string.Join(' ', args.Select(a => '"' + a + '"')),
-        };
-        try
-        {
-            using var p = Process.Start(psi) ?? throw new VpnException("Impossibile avviare l'assistente della VPN.");
-            p.WaitForExit();
-            return p.ExitCode;
-        }
-        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
-        {
-            return WireGuardNtTunnel.ExitCancelled;
-        }
-    }
 }
 
 /// <summary>Permessi dei file della VPN.</summary>

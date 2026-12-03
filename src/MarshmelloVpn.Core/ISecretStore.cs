@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>
 /// Cifratura dei segreti legata al sistema (su Windows DPAPI, ambito utente; su Linux per esempio il portachiavi).

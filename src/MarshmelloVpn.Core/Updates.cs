@@ -3,13 +3,13 @@ using System.Net.Http.Headers;
 using System.Reflection;
 using System.Text.Json;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>Versione dell'app e indirizzi del progetto.</summary>
 public static class AppInfo
 {
     public const string RepositoryOwner = "niko9090";
-    public const string RepositoryName = "RdpManager";
+    public const string RepositoryName = "marshmelloVPN";
     public const string RepositoryUrl = $"https://github.com/{RepositoryOwner}/{RepositoryName}";
     public const string ReleasesUrl = RepositoryUrl + "/releases";
     public const string LatestReleaseApiUrl = $"https://api.github.com/repos/{RepositoryOwner}/{RepositoryName}/releases/latest";
@@ -33,11 +33,13 @@ public sealed record ReleaseInfo(string Tag, Version Version, string PageUrl, st
     /// <summary>Testo della release (le note, cioè la sezione del CHANGELOG), da mostrare prima di aggiornare.</summary>
     public string Notes { get; init; } = "";
 
-    /// <summary>L'installer della release: "RdpManager-Setup-X.Y.Z.exe" (senza distinguere maiuscole).</summary>
+    /// <summary>Nome dell'installer allegato a ogni release (lo stesso di sempre: le installazioni esistenti lo riconoscono).</summary>
+    public const string SetupFileName = "RdpManagerVPN-Setup.exe";
+
+    /// <summary>L'installer della release: esattamente "RdpManagerVPN-Setup.exe" (senza distinguere maiuscole); gli installer
+    /// per un solo PC (RdpManagerVPN-Setup-Nome.exe) e altri allegati non si prendono mai.</summary>
     public ReleaseAsset? SetupAsset =>
-        Assets.FirstOrDefault(a => a.Name.Equals($"RdpManager-Setup-{Version.ToString(3)}.exe", StringComparison.OrdinalIgnoreCase))
-        ?? Assets.FirstOrDefault(a => a.Name.StartsWith("RdpManager-Setup-", StringComparison.OrdinalIgnoreCase)
-                                      && a.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+        Assets.FirstOrDefault(a => a.Name.Equals(SetupFileName, StringComparison.OrdinalIgnoreCase));
 
     public ReleaseAsset? ChecksumsAsset =>
         Assets.FirstOrDefault(a => a.Name.Equals(Sha256Sums.FileName, StringComparison.OrdinalIgnoreCase));
@@ -118,7 +120,7 @@ public static class UpdateChecker
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(timeout);
             using var request = new HttpRequestMessage(HttpMethod.Get, AppInfo.LatestReleaseApiUrl);
-            request.Headers.UserAgent.Add(new ProductInfoHeaderValue("RdpManager", AppInfo.VersionText));
+            request.Headers.UserAgent.Add(new ProductInfoHeaderValue("marshmelloVPN", AppInfo.VersionText));
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
             using var response = await http.SendAsync(request, cts.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)

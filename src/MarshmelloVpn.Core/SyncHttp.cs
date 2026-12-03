@@ -3,7 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>Il server ha risposto con un errore del contratto (<c>Code</c> è il codice, mai il testo, a decidere).</summary>
 public sealed class SyncServerException(HttpStatusCode status, string code, string message, int? retryAfterSeconds = null)
@@ -22,13 +22,6 @@ public sealed class SyncUnreachableException(string message, Exception? inner = 
     /// <summary>Vero se l'indirizzo è giusto e raggiungibile, ma il servizio di sincronizzazione è spento.</summary>
     public bool ServerDown { get; } = serverDown;
 }
-
-public enum RemoteDocumentKind { Missing, NotModified, Found }
-
-public sealed record RemoteDocument(RemoteDocumentKind Kind, byte[]? Blob, string? Etag);
-
-/// <param name="Conflict">Vero se la versione è cambiata: nulla è stato scritto.</param>
-public sealed record PutOutcome(bool Conflict, string? Etag);
 
 /// <summary>Chiamate HTTP del contratto v1 (docs/sync-server-api.md), senza logica di sincronizzazione.</summary>
 public sealed class SyncHttp : IDisposable
@@ -148,19 +141,6 @@ public sealed class SyncHttp : IDisposable
         return r.IsSuccessStatusCode;
     }
 
-    /// <summary>Crea l'account con la chiave di amministrazione (<c>X-Admin-Key</c>).</summary>
-    public async Task CreateAccountAsync(string adminKey, string username, string authSecret, CancellationToken ct = default)
-    {
-        using var req = new HttpRequestMessage(HttpMethod.Post, "v1/admin/accounts")
-        {
-            Content = JsonContent.Create(new { username, password = authSecret }),
-        };
-        req.Headers.Add("X-Admin-Key", adminKey);
-        using var r = await SendAsync(req, ct);
-        if (!r.IsSuccessStatusCode)
-            throw await ErrorAsync(r, ct);
-    }
-
     /// <summary>Registra un account dall'app (senza chiave di amministrazione); il codice solo se il server lo chiede.</summary>
     public async Task RegisterAsync(string username, string authSecret, string? registrationCode, CancellationToken ct = default)
     {
@@ -184,14 +164,6 @@ public sealed class SyncHttp : IDisposable
         return VpnGrant.Parse(await r.Content.ReadFromJsonAsync<JsonElement>(ct));
     }
 
-    /// <summary>Toglie un PC dall'account (e dal tunnel del server). 404 = già tolto.</summary>
-    public async Task RemoveVpnDeviceAsync(string token, string pcName, CancellationToken ct = default)
-    {
-        using var r = await SendAsync(Authorized(HttpMethod.Delete, "v1/vpn/devices/" + Uri.EscapeDataString(pcName), token), ct);
-        if (!r.IsSuccessStatusCode && r.StatusCode != HttpStatusCode.NotFound)
-            throw await ErrorAsync(r, ct);
-    }
-
     public async Task<string> LoginAsync(string username, string authSecret, string deviceName, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, "v1/login")
@@ -211,41 +183,6 @@ public sealed class SyncHttp : IDisposable
         using var r = await SendAsync(Authorized(HttpMethod.Post, "v1/logout", token), ct);
         if (!r.IsSuccessStatusCode && r.StatusCode != HttpStatusCode.Unauthorized)
             throw await ErrorAsync(r, ct);
-    }
-
-    public async Task<RemoteDocument> GetDocumentAsync(string token, string? ifNoneMatch, CancellationToken ct = default)
-    {
-        using var req = Authorized(HttpMethod.Get, "v1/document", token);
-        if (ifNoneMatch is not null)
-            req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
-        using var r = await SendAsync(req, ct);
-        switch (r.StatusCode)
-        {
-            case HttpStatusCode.NotModified:
-                return new RemoteDocument(RemoteDocumentKind.NotModified, null, ifNoneMatch);
-            case HttpStatusCode.OK:
-                return new RemoteDocument(RemoteDocumentKind.Found, await r.Content.ReadAsByteArrayAsync(ct), r.Headers.ETag?.ToString());
-            default:
-                var error = await ErrorAsync(r, ct);
-                if (error.Code == "no_document")
-                    return new RemoteDocument(RemoteDocumentKind.Missing, null, null);
-                throw error;
-        }
-    }
-
-    /// <param name="ifMatch">ETag letto per ultimo; null = primo salvataggio (<c>If-None-Match: *</c>).</param>
-    public async Task<PutOutcome> PutDocumentAsync(string token, byte[] blob, string? ifMatch, CancellationToken ct = default)
-    {
-        using var req = Authorized(HttpMethod.Put, "v1/document", token);
-        req.Content = new ByteArrayContent(blob);
-        req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        req.Headers.TryAddWithoutValidation(ifMatch is null ? "If-None-Match" : "If-Match", ifMatch ?? "*");
-        using var r = await SendAsync(req, ct);
-        if (r.StatusCode == HttpStatusCode.Conflict)
-            return new PutOutcome(true, null);
-        if (!r.IsSuccessStatusCode)
-            throw await ErrorAsync(r, ct);
-        return new PutOutcome(false, r.Headers.ETag?.ToString());
     }
 
     public void Dispose() => _http.Dispose();
