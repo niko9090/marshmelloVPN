@@ -8,8 +8,8 @@ public class UpdatesTests
     private const string SampleJson = """
         {
           "tag_name": "v1.2.0",
-          "name": "RdpManager 1.2.0",
-          "html_url": "https://github.com/niko9090/RdpManager/releases/tag/v1.2.0",
+          "name": "marshmelloVPN 1.2.0",
+          "html_url": "https://github.com/niko9090/marshmelloVPN/releases/tag/v1.2.0",
           "draft": false,
           "prerelease": false,
           "assets": []
@@ -65,8 +65,8 @@ public class UpdatesTests
         var r = UpdateChecker.ParseLatestRelease(SampleJson)!;
         Assert.Equal("v1.2.0", r.Tag);
         Assert.Equal(new Version(1, 2, 0), r.Version);
-        Assert.Equal("https://github.com/niko9090/RdpManager/releases/tag/v1.2.0", r.PageUrl);
-        Assert.Equal("RdpManager 1.2.0", r.Name);
+        Assert.Equal("https://github.com/niko9090/marshmelloVPN/releases/tag/v1.2.0", r.PageUrl);
+        Assert.Equal("marshmelloVPN 1.2.0", r.Name);
     }
 
     [Theory]
@@ -90,8 +90,8 @@ public class UpdatesTests
     {
         Assert.Equal(3, AppInfo.VersionText.Split('.').Length);
         Assert.Equal(AppInfo.VersionText, AppInfo.Version.ToString(3));
-        Assert.True(AppInfo.Version >= new Version(1, 0, 0));
-        Assert.StartsWith("https://api.github.com/repos/niko9090/RdpManager/", AppInfo.LatestReleaseApiUrl);
+        Assert.True(AppInfo.Version >= new Version(2, 0, 0));
+        Assert.StartsWith("https://api.github.com/repos/niko9090/marshmelloVPN/releases/latest", AppInfo.LatestReleaseApiUrl);
     }
 
     [Fact]
@@ -119,7 +119,7 @@ public class UpdatesTests
         using var http = new HttpClient(new FakeHandler(req => { seen = req; return Json(HttpStatusCode.OK, SampleJson); }));
         await UpdateChecker.CheckAsync(http, new Version(1, 0, 0), TimeSpan.FromSeconds(5));
         Assert.Equal(AppInfo.LatestReleaseApiUrl, seen!.RequestUri!.ToString());
-        Assert.Contains("RdpManager", seen.Headers.UserAgent.ToString());
+        Assert.Contains("marshmelloVPN", seen.Headers.UserAgent.ToString());
     }
 
     [Theory]

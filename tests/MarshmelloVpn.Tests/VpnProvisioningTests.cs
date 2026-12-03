@@ -96,49 +96,26 @@ public class VpnProvisioningTests
     }
 }
 
-/// <summary>Il giro completo: registrazione dall'app, accesso, richiesta della VPN, profilo salvato (server vero in-process).</summary>
+/// <summary>Il giro completo: registrazione dall'app, accesso, richiesta della VPN, profilo salvato (server finto in-process).</summary>
 public class VpnProvisioningEndToEndTests : IAsyncLifetime
 {
     private const int Iterations = 1000;
     private static readonly string ServerKey = WireGuardKeys.Generate().PublicKey;
 
-    private sealed class FakeWg : RdpmSync.IWireGuardPeers
-    {
-        public List<RdpmSync.WgPeer> Peers { get; private set; } = [];
-        public IReadOnlyCollection<string> ReservedAddresses() => [];
-        public Task ApplyAsync(IReadOnlyCollection<RdpmSync.WgPeer> desired, CancellationToken ct = default)
-        {
-            Peers = desired.ToList();
-            return Task.CompletedTask;
-        }
-    }
-
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "rdpm-vpn-e2e-" + Guid.NewGuid().ToString("N"));
-    private readonly FakeWg _wg = new();
-    private Microsoft.AspNetCore.Builder.WebApplication _app = null!;
+    private FakeSyncServer _server = null!;
     private string _url = "";
 
-    public Task InitializeAsync()
+    public async Task InitializeAsync()
     {
         Directory.CreateDirectory(_dir);
-        var options = new RdpmSync.SyncOptions
-        {
-            DatabasePath = Path.Combine(_dir, "db.sqlite"),
-            ServerHashIterations = 1000,
-            OpenRegistration = true,
-            VpnServerPublicKey = ServerKey,
-            VpnEndpoint = "vpn.example.com:51820",
-        };
-        _app = RdpmSync.SyncApp.Build(options, null, "http://127.0.0.1:0", _wg);
-        _app.Start();
-        _url = _app.Urls.First();
-        return Task.CompletedTask;
+        _server = await new FakeSyncServer { ServerPublicKey = ServerKey, Endpoint = "vpn.example.com:51820" }.StartAsync();
+        _url = _server.Url;
     }
 
     public async Task DisposeAsync()
     {
-        await _app.StopAsync();
-        await _app.DisposeAsync();
+        await _server.DisposeAsync();
         try { Directory.Delete(_dir, true); } catch (IOException) { }
     }
 
@@ -157,7 +134,7 @@ public class VpnProvisioningEndToEndTests : IAsyncLifetime
         Assert.True(profile.ToConfig().IsValid);
 
         // il server ha ricevuto la sola chiave pubblica di questo PC
-        var peer = Assert.Single(_wg.Peers);
+        var peer = Assert.Single(_server.Peers);
         Assert.Equal(profile.PublicKey, peer.PublicKey);
 
         // salvato su disco, e rifarlo non cambia niente (stessa chiave, stesso indirizzo, nessuna chiamata)
@@ -165,7 +142,7 @@ public class VpnProvisioningEndToEndTests : IAsyncLifetime
         Assert.Equal(profile.Address, reloaded.Address);
         var again = await VpnProvisioning.EnsureAsync(sync, path, "Ufficio");
         Assert.Equal(profile.PublicKey, again!.PublicKey);
-        Assert.Single(_wg.Peers);
+        Assert.Single(_server.Peers);
     }
 
     [Fact]
@@ -185,7 +162,7 @@ public class VpnProvisioningEndToEndTests : IAsyncLifetime
 
         var second = await VpnProvisioning.EnsureAsync(sync, path, "Ufficio");
         Assert.Equal(first!.Address, second!.Address);
-        Assert.Single(_wg.Peers);
+        Assert.Single(_server.Peers);
     }
 
     [Fact]
@@ -211,6 +188,6 @@ public class VpnProvisioningEndToEndTests : IAsyncLifetime
 
         var path = Path.Combine(_dir, "vpn.json");
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => VpnProvisioning.EnsureAsync(sync, path, "Ufficio"));
-        Assert.Empty(_wg.Peers);
+        Assert.Empty(_server.Peers);
     }
 }

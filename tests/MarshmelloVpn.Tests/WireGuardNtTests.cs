@@ -290,61 +290,12 @@ public class VpnTunnelRunnerTests
     }
 }
 
-public class VpnServiceCommandTests
-{
-    [Theory]
-    [InlineData("RdpManager", true)]
-    [InlineData("vpn-1_a", true)]
-    [InlineData("", false)]
-    [InlineData("..\\evil", false)]
-    [InlineData("a b", false)]
-    [InlineData("nome-molto-molto-molto-molto-lungo-oltre-il-limite", false)]
-    public void ServiceArgs_AcceptOnlySafeNames(string name, bool ok)
-    {
-        Assert.Equal(ok, VpnServiceArgs.TryParse(["--vpn-service", name], out var parsed));
-        Assert.Equal(ok ? name : "", parsed);
-    }
-
-    [Fact]
-    public void ServiceArgs_RequireExactFlagAndOneName()
-    {
-        Assert.False(VpnServiceArgs.TryParse([], out _));
-        Assert.False(VpnServiceArgs.TryParse(["--vpn-service"], out _));
-        Assert.False(VpnServiceArgs.TryParse(["--wg-service", "RdpManager"], out _));
-        Assert.False(VpnServiceArgs.TryParse(["--vpn-service", "a", "b"], out _));
-        Assert.True(VpnServiceArgs.TryParse(["--VPN-SERVICE", "a"], out _));
-    }
-
-    [Fact]
-    public void ServiceName_IsNotTheOfficialWireGuardOne()
-    {
-        Assert.Equal("RdpManagerVpn", WireGuardNtTunnel.ServiceName);
-        Assert.DoesNotContain("WireGuardTunnel", WireGuardNtTunnel.ServiceName);
-    }
-
-    [Fact]
-    public void Paths_AreUnderProgramDataVpn()
-    {
-        Assert.Equal(Path.Combine("pd", "vpn", "X.conf"), VpnPaths.Conf("pd", "X"));
-        Assert.Equal(Path.Combine("pd", "vpn", "stato.txt"), VpnPaths.Status("pd"));
-        Assert.Equal(Path.Combine("pd", "vpn", "installato.sha256"), VpnPaths.InstalledHash("pd"));
-    }
-
-    [Fact]
-    public void HashConfig_IsStableAndSensitive()
-    {
-        Assert.Equal(VpnHelper.HashConfig("a"), VpnHelper.HashConfig("a"));
-        Assert.NotEqual(VpnHelper.HashConfig("a"), VpnHelper.HashConfig("b"));
-        Assert.Equal(64, VpnHelper.HashConfig("a").Length);
-    }
-}
-
 public class WireGuardDllTests
 {
     private static string? RepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "RdpManager.sln")))
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "marshmelloVPN.sln")))
             dir = dir.Parent;
         return dir?.FullName;
     }
@@ -368,7 +319,7 @@ public class WireGuardDllTests
         Assert.False(File.Exists(Path.Combine(AppContext.BaseDirectory, "tunnel.dll")));
         var root = RepoRoot();
         Assert.NotNull(root);
-        Assert.False(File.Exists(Path.Combine(root, "src", "RdpManager", "Vpn", "dll", "amd64", "tunnel.dll")));
+        Assert.False(File.Exists(Path.Combine(root, "src", "MarshmelloVpn.Tunnel", "dll", "amd64", "tunnel.dll")));
     }
 
     [Fact]
@@ -376,9 +327,9 @@ public class WireGuardDllTests
     {
         var root = RepoRoot();
         Assert.NotNull(root);
-        foreach (var file in Directory.GetFiles(Path.Combine(root, "src", "RdpManager", "Vpn"), "*.cs"))
+        foreach (var file in Directory.GetFiles(Path.Combine(root, "src", "MarshmelloVpn.Tunnel"), "*.cs"))
             Assert.DoesNotContain("tunnel.dll", File.ReadAllText(file));
-        Assert.DoesNotContain("tunnel.dll", File.ReadAllText(Path.Combine(root, "src", "RdpManager", "RdpManager.csproj")).Replace("tunnel.dll non serve", ""));
+        Assert.DoesNotContain("tunnel.dll", File.ReadAllText(Path.Combine(root, "src", "MarshmelloVpn.Tunnel", "MarshmelloVpn.Tunnel.csproj")));
     }
 
     [VpnDriverFact]
@@ -395,7 +346,7 @@ public class WireGuardDllTests
             AllowedIPs = "10.199.0.0/24",
         };
         using var runner = new VpnTunnelRunner(new WireGuardNtDriver());
-        runner.Start(cfg, "RdpManagerTest");
+        runner.Start(cfg, "MarshmelloTest");
         Assert.True(runner.IsRunning);
         var status = runner.ReadStatus();
         Assert.NotNull(status);

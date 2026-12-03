@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <!-- File di esempio (profilo .conf e .rdpmconfig della documentazione), copiati accanto alle prove. -->
+  <ItemGroup>
+    <None Include="..\fixtures\**" Link="fixtures\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MarshmelloVpn.Core\MarshmelloVpn.Core.csproj" />
+    <ProjectReference Include="..\..\src\MarshmelloVpn.Tunnel\MarshmelloVpn.Tunnel.csproj" />
+    <ProjectReference Include="..\..\src\RdpManagerVpn\RdpManagerVpn.csproj" />
+    <!-- Server finto in-process (FakeSyncServer) per le prove di registrazione e richiesta della VPN. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+</Project>
