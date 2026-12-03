@@ -1,0 +1,36 @@
+# Compilazione e prove di marshmelloVPN a ogni push e pull request (Windows, .NET 8).
+# Le prove col driver wireguard-nt vero restano saltate (servono amministratore e RDPM_VPN_DRIVER_TEST=1).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Compilazione
+        run: dotnet build marshmelloVPN.sln -c Release -nologo
+
+      - name: Prove
+        run: dotnet test marshmelloVPN.sln -c Release --no-build -nologo --logger "trx;LogFileName=prove.trx"
+
+      - name: Risultati delle prove
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: risultati-prove
+          path: tests/**/TestResults/*.trx
+          if-no-files-found: ignore
