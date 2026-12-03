@@ -131,6 +131,17 @@ if ($codice.Length -eq 0 -or $chiaveAdmin.Length -eq 0) {
     exit 1
 }
 
+# Prove precedenti interrotte (finestra chiusa, rete caduta): i loro utenti e PC di prova restavano sul server vero e
+# comparivano nella Plancia e nella cartella marshmelloVPN di tutti (es. «e2e-pc-176e7273»). Si tolgono prima di iniziare.
+try {
+    $vecchi = Invoca 'GET' '/v1/admin/accounts' $null '' $chiaveAdmin
+    foreach ($u in @($vecchi.Dati | Where-Object { $_.username -like 'e2e-*' })) {
+        $esito = Invoca 'DELETE' ('/v1/admin/accounts/' + $u.username) $null '' $chiaveAdmin
+        Write-Host "Tolto utente di prova rimasto da una prova precedente: $($u.username) (stato $($esito.Stato))"
+    }
+}
+catch { Write-Host ('Pulizia delle prove precedenti non riuscita: ' + $_.Exception.Message) }
+
 try {
     $salute = Invoca 'GET' '/health'
     Verifica 'server raggiungibile (GET /health 200)' ($salute.Stato -eq 200)
