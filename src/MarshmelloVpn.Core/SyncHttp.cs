@@ -70,7 +70,7 @@ public sealed class SyncHttp : IDisposable
     /// <summary>Messaggio chiaro per un 400 senza il formato del server (di solito risponde il proxy, non rdpm-sync).</summary>
     public static string BadRequestMessage(string body) =>
         body.Contains("HTTP request to an HTTPS server", StringComparison.OrdinalIgnoreCase)
-            ? "L'indirizzo usa «http://» ma il server vuole una connessione protetta: scrivi «https://» davanti (esempio: https://server.example.com:8443)."
+            ? "L'indirizzo usa «http://» ma il server vuole una connessione protetta: scrivi «https://» davanti (esempio: https://vpn.example.com:8443)."
             : "Il server ha rifiutato la richiesta (errore 400): controlla l'indirizzo (senza «/api» o altro in fondo) e che il programma sia aggiornato.";
 
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
