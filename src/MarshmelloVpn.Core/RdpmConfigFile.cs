@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>Il file di configurazione non è valido: <see cref="Errors"/> elenca tutti i problemi, in italiano.</summary>
 public sealed class ConfigFileException(IReadOnlyList<string> errors)
@@ -131,7 +131,7 @@ public sealed record RdpmConfigFile
             if (ver.ValueKind != JsonValueKind.Number || !ver.TryGetInt32(out var v) || v < 1)
                 errors.Add("Il campo «versione» deve essere un numero intero (1).");
             else if (v > CurrentVersion)
-                errors.Add($"Il file è della versione {v}, più nuova di quelle che questo programma conosce ({CurrentVersion}): aggiorna RdpManager.");
+                errors.Add($"Il file è della versione {v}, più nuova di quelle che questo programma conosce ({CurrentVersion}): aggiorna marshmelloVPN.");
         }
 
         var server = Obj(root, "server", errors);

@@ -1,4 +1,4 @@
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 
 namespace RdpManagerVpn;
 

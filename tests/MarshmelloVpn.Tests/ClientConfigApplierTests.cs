@@ -1,9 +1,9 @@
 using System.Security.AccessControl;
 using Microsoft.Extensions.Hosting;
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 using RdpManagerVpn;
 
-namespace RdpManager.Tests;
+namespace MarshmelloVpn.Tests;
 
 /// <summary>
 /// RdpManager VPN (client senza RdpManager): applica il file .rdpmconfig con il codice di RdpManager. Server vero in-process con

@@ -1,0 +1,12 @@
+# Pacchetto per NAS: script e configurazioni sempre LF (girano su Linux), binari statici e sorgenti Go
+nas-client/**/*.sh text eol=lf
+nas-client/**/*.yml text eol=lf
+nas-client/bin/amd64/* binary
+nas-client/bin/arm64/* binary
+nas-client/bin/SHA256SUMS text eol=lf
+nas-client/**/*.go text eol=lf
+nas-client/**/*.env text eol=lf
+nas-client/helper/go.* text eol=lf
+
+*.dll binary
+*.ico binary

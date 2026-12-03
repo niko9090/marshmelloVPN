@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>Opzioni dell'import (le prove puntano a cartelle temporanee).</summary>
 public sealed record ConfigImportOptions

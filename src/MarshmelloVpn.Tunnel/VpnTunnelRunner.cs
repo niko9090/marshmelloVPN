@@ -1,8 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 
-namespace RdpManager.Vpn;
+namespace MarshmelloVpn.Tunnel;
 
 /// <summary>
 /// La logica del tunnel dentro il servizio: crea l'adattatore, gli dà la configurazione, indirizzo e rotte, lo accende,

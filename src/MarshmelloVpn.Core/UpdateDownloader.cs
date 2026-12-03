@@ -1,7 +1,7 @@
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>
 /// File SHA256SUMS.txt allegato alle release: una riga per file, "&lt;sha256 esadecimale&gt;  &lt;nome&gt;"
@@ -86,8 +86,8 @@ public static class UpdateDownloader
     /// <summary>Limite di sicurezza sulla dimensione dell'installer.</summary>
     public const long MaxInstallerBytes = 500L * 1024 * 1024;
 
-    /// <summary>%LOCALAPPDATA%\RdpManager\updates: qui si scarica e si verifica l'installer.</summary>
-    public static string DefaultFolder => Path.Combine(AppPaths.DataFolder, "updates");
+    /// <summary>%LOCALAPPDATA%\RdpManagerVPN\aggiornamenti: qui si scarica e si verifica l'installer.</summary>
+    public static string DefaultFolder => Path.Combine(AppPaths.DataFolder, "aggiornamenti");
 
     /// <summary>
     /// Toglie dalla cartella degli aggiornamenti tutto tranne <paramref name="keep"/> (file vecchi, scaricamenti
@@ -113,7 +113,7 @@ public static class UpdateDownloader
         string? folder = null, IProgress<double>? progress = null, CancellationToken cancellationToken = default) =>
         DownloadAndVerifyAsync(http, release, release?.SetupAsset, folder, progress, cancellationToken);
 
-    /// <summary>Come sopra, ma per un allegato scelto dal chiamato (su Linux: .deb, .rpm o AppImage); null = la release non lo ha.</summary>
+    /// <summary>Come sopra, ma per un allegato scelto dal chiamante; null = la release non lo ha.</summary>
     public static async Task<UpdateDownloadResult> DownloadAndVerifyAsync(HttpClient http, ReleaseInfo release, ReleaseAsset? asset,
         string? folder = null, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
     {
@@ -196,7 +196,7 @@ public static class UpdateDownloader
     private static HttpRequestMessage NewRequest(string url)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.UserAgent.Add(new ProductInfoHeaderValue("RdpManager", AppInfo.VersionText));
+        request.Headers.UserAgent.Add(new ProductInfoHeaderValue("marshmelloVPN", AppInfo.VersionText));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
         return request;
     }

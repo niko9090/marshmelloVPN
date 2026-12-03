@@ -1,8 +1,8 @@
 using System.Text.Json;
 using Microsoft.Extensions.Hosting;
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 
-namespace RdpManager.Tests;
+namespace MarshmelloVpn.Tests;
 
 /// <summary>VPN automatica lato client: dalla risposta del server al profilo, e il giro completo con il server vero (WireGuard finto).</summary>
 public class VpnProvisioningTests

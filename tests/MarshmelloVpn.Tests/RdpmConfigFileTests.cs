@@ -1,6 +1,6 @@
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 
-namespace RdpManager.Tests;
+namespace MarshmelloVpn.Tests;
 
 /// <summary>Formato .rdpmconfig: lettura, validazione con messaggi in italiano, .conf WireGuard, argomenti di avvio.</summary>
 public class RdpmConfigFileTests

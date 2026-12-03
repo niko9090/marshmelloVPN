@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Net;
 using System.Runtime.InteropServices;
 
-namespace RdpManager.Vpn;
+namespace MarshmelloVpn.Tunnel;
 
 /// <summary>Un adattatore wireguard-nt aperto (vive finché il processo tiene l'handle).</summary>
 public interface INtAdapter : IDisposable

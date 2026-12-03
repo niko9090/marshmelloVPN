@@ -1,9 +1,9 @@
 using System.Text.Json;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>
-/// Dati della VPN di questo PC, salvati in %APPDATA%\RdpManager\vpn.json. La chiave privata è cifrata con DPAPI
+/// Dati della VPN di questo PC, salvati in vpn.json (per il client: %LOCALAPPDATA%\RdpManagerVPN\vpn.json). La chiave privata è cifrata con DPAPI
 /// (<see cref="PasswordProtector"/>, ambito utente Windows) come le password delle connessioni: nel file non c'è mai in chiaro.
 /// </summary>
 public sealed class VpnProfile

@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Principal;
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 
 namespace RdpManagerVpn;
 

@@ -2,9 +2,9 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 
-namespace RdpManager.Vpn;
+namespace MarshmelloVpn.Tunnel;
 
 /// <summary>Stato del tunnel letto dal driver: ultimo handshake e byte scambiati (somma dei peer).</summary>
 public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong RxBytes, DateTime UpdatedUtc)

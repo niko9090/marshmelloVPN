@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 
-namespace RdpManager.Tests;
+namespace MarshmelloVpn.Tests;
 
 public class PasswordProtectorTests
 {

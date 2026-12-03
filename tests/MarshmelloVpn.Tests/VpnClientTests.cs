@@ -1,9 +1,9 @@
 using System.Net;
-using RdpManager.Core;
-using RdpManager.Vpn;
+using MarshmelloVpn.Core;
+using MarshmelloVpn.Tunnel;
 using RdpManagerVpn;
 
-namespace RdpManager.Tests;
+namespace MarshmelloVpn.Tests;
 
 /// <summary>Client VPN per i PC dei clienti (src\RdpManagerVpn): profilo, impostazioni, avvio automatico, servizio.</summary>
 public class VpnClientProfileTests

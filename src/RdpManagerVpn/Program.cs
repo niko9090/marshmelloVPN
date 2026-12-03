@@ -15,7 +15,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        RdpManager.Core.PlatformInit.Register();
+        MarshmelloVpn.Core.PlatformInit.Register();
         var exePath = Environment.ProcessPath ?? Application.ExecutablePath;
         var exeDir = Path.GetDirectoryName(exePath)!;
         var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
@@ -36,7 +36,7 @@ internal static class Program
         // «--configura <file>» (lo usa l'installer) o un file .rdpmconfig come argomento (doppio clic): si applica e si mostra il riepilogo.
         string? configFile = args.Length > 1 && args[0].Equals(ConfigureArg, StringComparison.OrdinalIgnoreCase)
             ? args[1]
-            : RdpManager.Core.RdpmConfigFile.FindArgument(args);
+            : MarshmelloVpn.Core.RdpmConfigFile.FindArgument(args);
         if (configFile is not null)
         {
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
@@ -49,7 +49,6 @@ internal static class Program
         if (!first)
             return 0; // l'icona c'è già
 
-        // niente ApplicationConfiguration.Initialize(): il tipo generato esiste anche in RdpManager (visibile per il tunnel)
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -83,7 +82,7 @@ internal static class Program
                 // il servizio parte subito: con «Avvia con Windows» = no non accende nulla, si accende con «Connetti»
                 try
                 {
-                    new RdpManager.Vpn.ScControl().Start(ClientPaths.ServiceName); // senza «--manuale»: decidono le impostazioni
+                    new MarshmelloVpn.Tunnel.ScControl().Start(ClientPaths.ServiceName); // senza «--manuale»: decidono le impostazioni
                 }
                 catch (InvalidOperationException)
                 {

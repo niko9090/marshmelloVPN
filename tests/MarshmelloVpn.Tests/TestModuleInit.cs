@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 
-namespace RdpManager.Tests;
+namespace MarshmelloVpn.Tests;
 
 /// <summary>I test usano il nucleo anche senza toccare tipi di RdpManager: si collega a Windows (DPAPI, tasti) prima di tutto.</summary>
 internal static class TestModuleInit

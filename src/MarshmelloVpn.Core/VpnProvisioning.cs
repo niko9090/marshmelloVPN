@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>Risposta del server a <c>POST /v1/vpn/devices</c>: tutto ciò che serve per il profilo (la chiave privata resta sul PC).</summary>
 public sealed record VpnGrant(

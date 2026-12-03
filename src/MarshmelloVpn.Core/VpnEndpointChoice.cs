@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>
 /// Quale endpoint usare per il server: il nome pubblico, oppure l'indirizzo LAN del server quando il PC sta nella sua rete

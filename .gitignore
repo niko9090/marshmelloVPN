@@ -1,0 +1,14 @@
+bin/
+obj/
+dist/
+artifacts/
+*.user
+.vs/
+TestResults/
+.claude/
+# Cartelle temporanee dei rilasci
+.tmp_rel_*/
+
+# Pacchetto per NAS: i binari statici fanno parte del pacchetto (bin/ è escluso sopra); il file di prova no
+!nas-client/bin/
+nas-client/test/e2e/nas.rdpmconfig

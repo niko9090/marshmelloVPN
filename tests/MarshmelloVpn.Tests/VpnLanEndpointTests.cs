@@ -1,10 +1,10 @@
 using System.Net;
 using System.Text.Json;
-using RdpManager.Core;
-using RdpManager.Vpn;
+using MarshmelloVpn.Core;
+using MarshmelloVpn.Tunnel;
 using RdpManagerVpn;
 
-namespace RdpManager.Tests;
+namespace MarshmelloVpn.Tests;
 
 /// <summary>
 /// Hairpin NAT: un PC nella LAN del server, col solo nome pubblico, non fa mai l'handshake (il router non rimanda in dentro

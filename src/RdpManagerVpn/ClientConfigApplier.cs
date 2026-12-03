@@ -1,5 +1,5 @@
 using System.Security.Cryptography;
-using RdpManager.Core;
+using MarshmelloVpn.Core;
 
 namespace RdpManagerVpn;
 

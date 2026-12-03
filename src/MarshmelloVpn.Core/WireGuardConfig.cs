@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 
-namespace RdpManager.Core;
+namespace MarshmelloVpn.Core;
 
 /// <summary>Valori fissi della VPN di RdpManager: rete a stella 10.66.0.0/24, server sul NAS (valori di partenza: il server può usarne altri).</summary>
 public static class VpnDefaults
