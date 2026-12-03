@@ -4,9 +4,9 @@
 # Docker Desktop ha già). Sorgenti solo da go.dev, proxy.golang.org (moduli Go, verificati con sum.golang.org) e
 # git.zx2c4.com; versioni e commit in versioni.env.
 #
-#   bash server/nas-client/build/costruisci-binari.sh             -> scrive in server/nas-client/bin/
-#   bash server/nas-client/build/costruisci-binari.sh --verifica  -> ricostruisce a parte e confronta con bin/SHA256SUMS
-#   bash server/nas-client/build/costruisci-binari.sh --tidy      -> rigenera helper/go.mod e go.sum
+#   bash nas-client/build/costruisci-binari.sh             -> scrive in nas-client/bin/
+#   bash nas-client/build/costruisci-binari.sh --verifica  -> ricostruisce a parte e confronta con bin/SHA256SUMS
+#   bash nas-client/build/costruisci-binari.sh --tidy      -> rigenera helper/go.mod e go.sum
 set -euo pipefail
 export MSYS_NO_PATHCONV=1 # Git Bash: non trasformare i percorsi dei volumi Docker
 

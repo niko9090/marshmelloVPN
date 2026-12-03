@@ -5,7 +5,7 @@
 $radice = Split-Path $PSScriptRoot -Parent
 Push-Location $radice
 try {
-    powershell -NoProfile -File build-vpn-client.ps1 -Profilo tests/fixtures/vpn-esempio.conf -Nome prova | Out-Null
+    powershell -NoProfile -File build.ps1 -Profilo tests/fixtures/vpn-esempio.conf -Nome prova | Out-Null
     if ($LASTEXITCODE -ne 0) { exit 1 }
     $exe = Join-Path $radice 'dist/RdpManagerVPN-Setup-prova.exe'
     if ((Test-Path $exe) -and ((Get-Item $exe).Length -gt 0)) { 'OK' } else { exit 1 }

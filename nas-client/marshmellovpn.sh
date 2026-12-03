@@ -10,7 +10,7 @@
 #   sh marshmellovpn.sh log          ultime 50 righe del registro
 #   sh marshmellovpn.sh supervisore  il ciclo, in primo piano (lo usa «avvia»; utile per le prove)
 #
-# Il supervisore fa lo stesso lavoro del servizio Windows (src/RdpManager/Vpn/VpnServiceLoop.cs): sceglie l'endpoint
+# Il supervisore fa lo stesso lavoro del servizio Windows (src/RdpManagerVpn/ClientSupervisor.cs): sceglie l'endpoint
 # LAN se il NAS sta nella /24 del server, altrimenti quello pubblico; se non arriva nessun handshake prova l'altro
 # endpoint; se l'ultimo handshake è più vecchio di 200 s (o non c'è dopo 2 minuti) ricrea il tunnel, che così riparte
 # da una porta nuova e risolve di nuovo il nome del server.

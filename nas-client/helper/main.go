@@ -6,8 +6,8 @@
 // marshmellovpn.sh legge. Solo libreria standard di Go (più le radici dei certificati di golang.org/x/crypto,
 // usate solo se il sistema non ne ha).
 //
-// Contratto del server: docs/sync-server-api.md. Riferimento del flusso: src/RdpManagerVpn/ClientConfigApplier.cs e
-// src/RdpManager.Core/ConfigFileImporter.cs.
+// Contratto del server: docs/contratto-marshmellovpn.md (e docs/sync-server-api.md del repository RdpManager). Riferimento
+// del flusso: src/RdpManagerVpn/ClientConfigApplier.cs e src/MarshmelloVpn.Core/ConfigFileImporter.cs.
 package main
 
 import (
@@ -50,7 +50,7 @@ const (
 	profileFile      = "profilo.env"
 )
 
-// ---------- chiavi e segreti (stessi calcoli di server/rdpm-sync/ClientKeys.cs) ----------
+// ---------- chiavi e segreti (stessi calcoli di src/MarshmelloVpn.Core/SyncCrypto.cs e del server rdpm-sync) ----------
 
 func normalizeUser(u string) string { return strings.ToLower(strings.TrimSpace(u)) }
 
@@ -294,7 +294,7 @@ func stripJSONComments(in []byte) []byte {
 	return out.Bytes()
 }
 
-// ParseConfig legge il testo di un file .rdpmconfig (formato in src/RdpManager.Core/RdpmConfigFile.cs).
+// ParseConfig legge il testo di un file .rdpmconfig (formato in src/MarshmelloVpn.Core/RdpmConfigFile.cs).
 func ParseConfig(text []byte) (Settings, error) {
 	text = bytes.TrimPrefix(text, []byte("\xef\xbb\xbf"))
 	text = bytes.TrimSpace(text)

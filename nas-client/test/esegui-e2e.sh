@@ -2,7 +2,8 @@
 # Prova end-to-end del pacchetto per NAS in Docker (vedi e2e/docker-compose.yml): server WireGuard finto + rdpm-sync vero
 # + due «NAS» Linux che installano il pacchetto con installa-nas.sh e il file .rdpmconfig esportato da rdpm-sync.
 # Non tocca server o NAS veri. Serve Docker (Docker Desktop su Windows: da Git Bash o WSL).
-#   bash server/nas-client/test/esegui-e2e.sh [--lascia-su]
+#   RDPM_SYNC_DIR=<RdpManager>/server/rdpm-sync bash nas-client/test/esegui-e2e.sh [--lascia-su]
+# (il server rdpm-sync sta nel repository RdpManager)
 set -uo pipefail
 export MSYS_NO_PATHCONV=1
 QUI=$(cd "$(dirname "$0")" && pwd)

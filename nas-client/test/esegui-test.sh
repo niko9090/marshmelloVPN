@@ -4,7 +4,7 @@
 #   2. prove delle funzioni di marshmellovpn.sh con busybox ash (come la shell minima) e con bash (la /bin/sh di DSM);
 #   3. prove di mvpn-helper (go test, nel contenitore di costruzione: lo fa costruisci-binari.sh; qui con --tutto);
 #   4. prova end-to-end (esegui-e2e.sh).
-#   bash server/nas-client/test/esegui-test.sh [--senza-e2e]
+#   bash nas-client/test/esegui-test.sh [--senza-e2e]
 set -uo pipefail
 export MSYS_NO_PATHCONV=1
 QUI=$(cd "$(dirname "$0")" && pwd)

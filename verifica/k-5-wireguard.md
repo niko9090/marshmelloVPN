@@ -1,7 +1,7 @@
 # k-5: prova della suite con la VPN WireGuard
 
 Ramo: worktree-agent-af917d15f499793c3, dopo `git merge main` (dentro ci sono VPN WireGuard e gruppi/cartelle).
-Comando: `dotnet test RdpManager.sln -c Release`
+Comando: `dotnet test marshmelloVPN.sln -c Release`
 
 | Esecuzione | Superati | Non superati | Ignorati | Totale |
 |---|---|---|---|---|

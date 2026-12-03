@@ -1,12 +1,18 @@
 # Verifica end-to-end: registrazione utente di prova, login, POST /v1/vpn/devices, peer in WireGuard sul NAS, idempotenza, pulizia.
 # Uso (Windows PowerShell 5.1 o PowerShell 7, da qualunque cartella):
-#   powershell -NoProfile -File <cartella del progetto>/verifica/vpn-registrazione-e2e.ps1
+#   powershell -NoProfile -File <cartella del progetto>/verifica/vpn-registrazione-e2e.ps1 [-RepoRdpManager <cartella>]
+# Serve una copia del repository RdpManager (server/config-locale.ps1 e config/locale.json, non pubblicato): per
+# predefinita la cartella «RdpManager» accanto a questo repository, oppure -RepoRdpManager o la variabile RDPMANAGER_DIR.
 # Esce 0 se tutti i controlli passano, 1 altrimenti. Legge dal NAS (via ssh) il codice di registrazione e la chiave admin:
 # non li stampa e non li scrive nel repo. Compatibile con Windows PowerShell 5.1 (niente HKDF/Pbkdf2 SHA-256 nativi: li fa un
 # piccolo helper C# con HMAC-SHA256, verificato sul vettore di prova di docs/sync-server-api.md, sezione 2).
 
+param([string]$RepoRdpManager = $(if ($env:RDPMANAGER_DIR) { $env:RDPMANAGER_DIR } else { Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'RdpManager' }))
+
 $ErrorActionPreference = 'Stop'
-. (Join-Path (Split-Path -Parent $PSScriptRoot) 'server/config-locale.ps1')
+$configLocale = Join-Path $RepoRdpManager 'server/config-locale.ps1'
+if (-not (Test-Path -LiteralPath $configLocale)) { throw "Non trovo $configLocale : indica il repository RdpManager con -RepoRdpManager o RDPMANAGER_DIR." }
+. $configLocale
 $cfg = Get-ConfigLocale   # dominio, SSH e cartella del NAS: da config/locale.json (non pubblicato)
 $script:base = $cfg.UrlServer
 $script:sshAlias = $cfg.SshAlias
