@@ -58,12 +58,15 @@ internal static class ClientServiceHost
             {
                 // «Avvia con Windows» = no: all'avvio il servizio non fa nulla e si ferma (resta installato, si accende con «Connetti»)
                 Log("Avvio automatico disattivato: il tunnel non viene acceso.");
+                NewHostNames().Sync(false, null, DateTime.UtcNow); // nomi rimasti da un arresto brusco
                 return;
             }
             using var runner = new VpnTunnelRunner(new WireGuardNtDriver());
             var supervisor = new ClientSupervisor(runner,
                 () => ClientProfile.Load(ClientPaths.ProfileCandidates(_exeDirectory, _programData)),
                 () => ClientSettings.Load(settingsPath), () => DateTime.UtcNow, Log);
+            var hostNames = NewHostNames();
+            using var peers = new PeerAgent(Log);
             SetStatus(Running, 0, 0);
             try
             {
@@ -74,6 +77,12 @@ internal static class ClientServiceHost
                         exitCode = 1;
                         break;
                     }
+                    var active = supervisor.ActiveProfile;
+                    hostNames.Sync(active is not null, active?.AllowedIPs, DateTime.UtcNow);
+                    if (active is not null && WireGuardConfig.TryParseCidr(active.Address, out var ip, out _))
+                        peers.Listen(System.Net.IPAddress.Parse(ip));
+                    else
+                        peers.Stop();
                     WriteStatus(supervisor.LastStatus);
                 }
                 while (!StopEvent.WaitOne(2000));
@@ -81,6 +90,8 @@ internal static class ClientServiceHost
             finally
             {
                 SetStatus(StopPending, 0, 10000);
+                peers.Stop();
+                hostNames.Sync(false, null, DateTime.UtcNow);
                 supervisor.Shutdown();
                 TryDelete(ClientPaths.Status(_programData));
             }
@@ -95,6 +106,8 @@ internal static class ClientServiceHost
             SetStatus(Stopped, exitCode, 0);
         }
     }
+
+    private static HostNamesSync NewHostNames() => new(ClientPaths.Names(_programData), HostsFile.DefaultPath, Log);
 
     private static uint Handler(uint control, uint eventType, IntPtr eventData, IntPtr context)
     {

@@ -129,6 +129,8 @@ internal static class Program
                 }
                 if (args.Skip(1).Any(a => a.Equals(RemoveAllArg, StringComparison.OrdinalIgnoreCase)))
                 {
+                    // i nomi .vpn nel file hosts (il servizio li toglie quando si ferma; questo per un arresto brusco)
+                    new HostNamesSync(ClientPaths.Names(programData), MarshmelloVpn.Core.HostsFile.DefaultPath, _ => { }).Sync(false, null, DateTime.UtcNow);
                     try
                     {
                         Directory.Delete(ClientPaths.DataDirectory(programData), recursive: true);

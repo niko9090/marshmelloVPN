@@ -250,7 +250,8 @@ public sealed class IncomingFilesCoordinator(
     Func<IncomingFile, CancellationToken, Task<IncomingFileDecision>> ask,
     Func<IncomingFile, string, CancellationToken, Task<string>> accept,
     Func<IncomingFile, CancellationToken, Task> reject,
-    Action<string> notify)
+    Action<string> notify,
+    Func<IncomingFile, CancellationToken, Task>? text = null)
 {
     private readonly HashSet<string> _handled = [];
     private int _running;
@@ -276,6 +277,20 @@ public sealed class IncomingFilesCoordinator(
             {
                 if (ct.IsCancellationRequested || !_handled.Add(file.Id))
                     continue;
+                if (text is not null && VpnTextMessage.IsTextMessage(file))
+                {
+                    // «Invia testo» da un altro PC: si scarica e si mostra con «Copia negli appunti», senza domande
+                    try
+                    {
+                        await text(file, ct);
+                    }
+                    catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
+                                                   or HttpRequestException or IOException or UnauthorizedAccessException)
+                    {
+                        notify(VpnFileModel.ReceiveError(ex));
+                    }
+                    continue;
+                }
                 var decision = await ask(file, ct);
                 try
                 {

@@ -271,7 +271,8 @@ public class VpnClientServiceTests
     {
         var runner = new RecordingRunner();
         new ClientServiceInstaller(runner).Uninstall();
-        Assert.Equal(["query RdpManagerVpnClient", "stop RdpManagerVpnClient", "delete RdpManagerVpnClient"], runner.Calls);
+        Assert.Equal(["query RdpManagerVpnClient", "stop RdpManagerVpnClient", "delete RdpManagerVpnClient",
+            "advfirewall firewall delete rule name=" + ClientServiceInstaller.FirewallRuleName], runner.Calls);
     }
 
     [Fact]

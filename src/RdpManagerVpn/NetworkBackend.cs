@@ -52,8 +52,12 @@ internal sealed class NetworkBackend
         }, ct);
         var rows = VpnDashboardModel.FromDevices(devices, DateTimeOffset.UtcNow).Rows;
         _deviceName = PlanciaModel.DeviceName(rows, MyAddress, Environment.MachineName);
+        DevicesLoaded?.Invoke(devices);
         return devices;
     }
+
+    /// <summary>L'elenco dei PC è stato appena letto (dalla plancia o dall'occhiata dell'icona).</summary>
+    public event Action<IReadOnlyList<VpnDashboardDevice>>? DevicesLoaded;
 
     /// <summary>Il nome di questo PC nella VPN; la prima volta lo si ricava dall'elenco del server.</summary>
     private async Task<string> DeviceNameAsync(CancellationToken ct)
@@ -73,6 +77,45 @@ internal sealed class NetworkBackend
             await client.SendAsync(token, to, Path.GetFileName(path), stream, c);
             return true;
         }, ct);
+    }
+
+    /// <summary>«Invia testo»: un breve testo a un altro PC dell'account (viaggia come file <see cref="VpnTextMessage.FileName"/>).</summary>
+    public async Task SendTextAsync(string to, string text, CancellationToken ct = default)
+    {
+        var bytes = VpnTextMessage.Encode(text);
+        var device = await DeviceNameAsync(ct);
+        await _session.CallAsync(async (token, c) =>
+        {
+            using var stream = new MemoryStream(bytes, writable: false);
+            using var client = new VpnFileTransferClient(Account.ServerUrl, device);
+            await client.SendAsync(token, to, VpnTextMessage.FileName, stream, c);
+            return true;
+        }, ct);
+    }
+
+    /// <summary>Un testo in arrivo: lo ritira dal server (in una cartella temporanea che poi si cancella) e lo restituisce.</summary>
+    public async Task<string> ReceiveTextAsync(IncomingFile file, CancellationToken ct = default)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "marshmelloVPN-testi", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var path = await AcceptAsync(file, folder, ct);
+            var info = new FileInfo(path);
+            if (info.Length > VpnTextMessage.MaxBytes)
+                throw new IOException("Il testo ricevuto è troppo lungo.");
+            return VpnTextMessage.Decode(await File.ReadAllBytesAsync(path, ct));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
     }
 
     public async Task<IReadOnlyList<IncomingFile>> ListIncomingAsync(CancellationToken ct = default)
