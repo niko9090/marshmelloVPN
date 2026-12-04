@@ -17,6 +17,11 @@ internal interface IPlanciaHost
     void ToggleConnection();
     ReleaseInfo? AvailableUpdate { get; }
     bool UpdateInProgress { get; }
+    /// <summary>Il passo dell'aggiornamento in corso (null se non ce n'è uno).</summary>
+    UpdateStep? UpdateProgress { get; }
+    /// <summary>L'icona è appena ripartita dopo un aggiornamento partito dalla plancia: si mostra «aggiornata».</summary>
+    bool JustUpdated { get; }
+    void DismissJustUpdated();
     void InstallUpdate();
     void CheckForUpdatesIfStale();
 
@@ -58,9 +63,16 @@ internal sealed class PlanciaForm : Form
     private readonly Label _exitInfo = new() { AutoSize = true, ForeColor = Muted, Font = new Font("Segoe UI", 9f), Margin = new Padding(20, 0, 0, 0) };
     private bool _settingExit;
 
-    private readonly Panel _updateBar = new() { Dock = DockStyle.Top, Visible = false, BackColor = Color.FromArgb(255, 244, 206), Padding = new Padding(16, 8, 16, 8) };
+    private static readonly Color UpdateYellow = Color.FromArgb(255, 244, 206);
+    private static readonly Color UpdatePink = Color.FromArgb(253, 235, 243);
+    private static readonly Color UpdateGreen = Color.FromArgb(222, 245, 228);
+    private readonly Panel _updateBar = new() { Dock = DockStyle.Top, Visible = false, BackColor = UpdateYellow, Padding = new Padding(10, 4, 16, 4) };
+    private readonly BouncingMarshmallow _updateFace = new() { Margin = new Padding(0, 0, 8, 0) };
     private readonly Label _updateText = new() { AutoSize = true, Anchor = AnchorStyles.Left };
+    private readonly ProgressBar _updateProgress = new() { Width = 200, Anchor = AnchorStyles.Right, Visible = false, Margin = new Padding(12, 0, 12, 0) };
+    private readonly LinkLabel _updateNews = new() { AutoSize = true, Anchor = AnchorStyles.Right, Text = "Cosa c'è di nuovo", Visible = false, Margin = new Padding(12, 0, 12, 0) };
     private readonly Button _updateButton = new() { Text = "Installa adesso", AutoSize = true, Anchor = AnchorStyles.Right };
+    private string _updateBarState = "";
 
     private readonly Label _account = new() { AutoSize = true, ForeColor = Muted, Anchor = AnchorStyles.Left };
     private readonly LinkLabel _signIn = new() { AutoSize = true, Anchor = AnchorStyles.Left, LinkColor = Accent, ActiveLinkColor = Accent };
@@ -95,12 +107,14 @@ internal sealed class PlanciaForm : Form
     private readonly CancellationTokenSource _closing = new();
     private readonly string? _rdpManager = RdpManagerLauncher.Find();
     private readonly ToolStripMenuItem _followItem = new("Avvisami quando si accende o si spegne") { CheckOnClick = false };
+    private readonly ToolStripMenuItem _renameItem = new("Rinomina…") { ShortcutKeyDisplayString = "F2" };
+    private readonly ToolStripMenuItem _removeItem = new("Togli dalla rete…");
 
     public PlanciaForm(IPlanciaHost host, NetworkBackend net)
     {
         _host = host;
         _net = net;
-        Text = "marshmelloVPN";
+        Text = PlanciaText.WindowTitle();
         Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice, brand: true);
         Font = new Font("Segoe UI", 10f);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -138,11 +152,18 @@ internal sealed class PlanciaForm : Form
         header.Controls.Add(_toggle, 2, 0);
 
         // ── aggiornamento ──
-        var updateRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true };
+        var updateRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, AutoSize = true };
+        updateRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         updateRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         updateRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        updateRow.Controls.Add(_updateText, 0, 0);
-        updateRow.Controls.Add(_updateButton, 1, 0);
+        updateRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        updateRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _updateFace.Size = new Size(LogicalToDeviceUnits(40), LogicalToDeviceUnits(50));
+        updateRow.Controls.Add(_updateFace, 0, 0);
+        updateRow.Controls.Add(_updateText, 1, 0);
+        updateRow.Controls.Add(_updateProgress, 2, 0);
+        updateRow.Controls.Add(_updateNews, 3, 0);
+        updateRow.Controls.Add(_updateButton, 4, 0);
         _updateBar.AutoSize = true;
         _updateBar.Controls.Add(updateRow);
 
@@ -166,7 +187,7 @@ internal sealed class PlanciaForm : Form
         _list.Columns.Add("Nome", LogicalToDeviceUnits(220));
         _list.Columns.Add("Nome di rete", LogicalToDeviceUnits(175));
         _list.Columns.Add("Indirizzo VPN", LogicalToDeviceUnits(105));
-        _list.Columns.Add("Stato", LogicalToDeviceUnits(95));
+        _list.Columns.Add("Stato", LogicalToDeviceUnits(135));
         _list.Columns.Add("Ultimo contatto", LogicalToDeviceUnits(125));
         _list.Columns.Add("Account", LogicalToDeviceUnits(140));
         _list.SmallImageList = Dots(LogicalToDeviceUnits(22));
@@ -201,6 +222,11 @@ internal sealed class PlanciaForm : Form
         menu.Items.Add("Copia indirizzo", null, (_, _) => CopyAddress(false));
         menu.Items.Add("Copia nome di rete (nome.vpn)", null, (_, _) => CopyHostName());
         menu.Items.Add("Copia nome", null, (_, _) => CopyAddress(true));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(_renameItem);
+        menu.Items.Add(_removeItem);
+        _renameItem.Click += (_, _) => RenameSelected();
+        _removeItem.Click += (_, _) => RemoveSelected();
         menu.Opening += (_, e) =>
         {
             var row = Selected;
@@ -212,7 +238,12 @@ internal sealed class PlanciaForm : Form
             miWake.Enabled = _wake.Enabled;
             _followItem.Checked = _host.Watcher.Follow.Contains(row.Device);
             _followItem.Enabled = !PlanciaModel.IsThisPc(row, _host.MyAddress);
+            _renameItem.Enabled = PlanciaModel.IsMine(row, _net.Account.Username);
+            _renameItem.ToolTipText = _renameItem.Enabled ? "" : "Si rinominano solo i PC del tuo account.";
+            _removeItem.Enabled = PlanciaModel.CanRemove(row, _host.MyAddress, _net.Account.Username);
+            _removeItem.ToolTipText = _removeItem.Enabled ? "" : "Si tolgono solo i PC spenti del tuo account (per esempio un PC vecchio rimasto nell'elenco).";
         };
+        menu.ShowItemToolTips = true;
         _list.ContextMenuStrip = menu;
         menu.Items[0].Font = new Font(menu.Font, FontStyle.Bold);
 
@@ -254,13 +285,26 @@ internal sealed class PlanciaForm : Form
     {
         _host.Changed += OnHostChanged;
         _toggle.Click += (_, _) => { _host.ToggleConnection(); RefreshHeader(); };
-        _updateButton.Click += (_, _) => _host.InstallUpdate();
+        _updateButton.Click += (_, _) =>
+        {
+            if (_host.JustUpdated)
+                _host.DismissJustUpdated();
+            else
+                _host.InstallUpdate();
+        };
+        _updateNews.LinkClicked += (_, _) => OpenUrl($"{AppInfo.ReleasesUrl}/tag/v{AppInfo.VersionText}");
         _refresh.Click += async (_, _) => await LoadDevicesAsync(userAsked: true);
         _signIn.LinkClicked += async (_, _) => await SignInAsync();
         _search.TextChanged += (_, _) => FillList();
         _list.SelectedIndexChanged += (_, _) => UpdateActions();
         _list.DoubleClick += (_, _) => { if (_rdp.Enabled) OpenRemoteDesktop(); };
-        _list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter && _rdp.Enabled) OpenRemoteDesktop(); };
+        _list.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter && _rdp.Enabled)
+                OpenRemoteDesktop();
+            else if (e.KeyCode == Keys.F2 && Selected is { } row && PlanciaModel.IsMine(row, _net.Account.Username))
+                RenameSelected();
+        };
         _list.DragOver += OnDragOver;
         _list.DragDrop += OnDragDrop;
         _rdp.Click += (_, _) => OpenRemoteDesktop();
@@ -316,21 +360,79 @@ internal sealed class PlanciaForm : Form
         _exitInfo.Visible = _exitInfo.Text.Length > 0;
         _exitInfo.ForeColor = _host.ExitState == VpnExitState.NonDisponibile ? Color.FromArgb(190, 50, 50) : Muted;
 
-        if (_host.AvailableUpdate is { } update)
-        {
-            _updateText.Text = PlanciaText.UpdateBanner(update.Version);
-            _updateButton.Enabled = !_host.UpdateInProgress;
-            _updateButton.Text = _host.UpdateInProgress ? "Scaricamento…" : "Installa adesso";
-            _updateBar.Visible = true;
-        }
-        else
-        {
-            _updateBar.Visible = false;
-        }
+        RefreshUpdateBar();
 
         var account = _net.Account;
         _account.Text = account.Description;
         _signIn.Text = account.SignedIn ? "Cambia account…" : "Accedi…";
+    }
+
+    /// <summary>
+    /// La striscia dell'aggiornamento: «aggiornata» (verde, il marshmallow fa qualche salto), aggiornamento in corso (rosa,
+    /// il marshmallow saltella e la barra avanza), versione nuova disponibile (gialla, «Installa adesso»), niente.
+    /// </summary>
+    private void RefreshUpdateBar()
+    {
+        string state;
+        if (_host.UpdateProgress is { } step)
+        {
+            state = "corso";
+            _updateText.Text = PlanciaText.UpdateStepText(step);
+            bool download = step.Stage == UpdateStage.Scaricamento;
+            _updateProgress.Style = download ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
+            if (download)
+                _updateProgress.Value = Math.Clamp((int)(step.Fraction * 100), 0, 100);
+            _updateProgress.Visible = true;
+            _updateButton.Visible = false;
+            _updateNews.Visible = false;
+            if (_updateBarState != state)
+                _updateFace.Set(MarshmallowMood.Felice, brand: true, bounces: null);
+            _updateBar.BackColor = UpdatePink;
+        }
+        else if (_host.JustUpdated)
+        {
+            state = "fatto";
+            _updateText.Text = PlanciaText.JustUpdatedText();
+            _updateProgress.Visible = false;
+            _updateNews.Visible = true;
+            _updateButton.Text = "OK";
+            _updateButton.Visible = true;
+            _updateButton.Enabled = true;
+            if (_updateBarState != state)
+                _updateFace.Set(MarshmallowMood.Felice, brand: false, bounces: 4);
+            _updateBar.BackColor = UpdateGreen;
+        }
+        else if (_host.AvailableUpdate is { } update)
+        {
+            state = "disponibile";
+            _updateText.Text = PlanciaText.UpdateBanner(update.Version);
+            _updateProgress.Visible = false;
+            _updateNews.Visible = false;
+            _updateButton.Text = "Installa adesso";
+            _updateButton.Visible = true;
+            _updateButton.Enabled = !_host.UpdateInProgress;
+            if (_updateBarState != state)
+                _updateFace.Set(MarshmallowMood.Felice, brand: true, bounces: 0);
+            _updateBar.BackColor = UpdateYellow;
+        }
+        else
+        {
+            state = "";
+        }
+        _updateBarState = state;
+        _updateBar.Visible = state.Length > 0;
+    }
+
+    private void OpenUrl(string url)
+    {
+        try
+        {
+            using var _ = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Win32Exception ex)
+        {
+            SetStatus("Il browser non si apre: " + ex.Message);
+        }
     }
 
     // ── la rete ──
@@ -355,7 +457,9 @@ internal sealed class PlanciaForm : Form
         try
         {
             var devices = await _net.GetDevicesAsync(_closing.Token);
-            var view = VpnDashboardModel.FromDevices(devices, DateTimeOffset.UtcNow);
+            var fromServer = VpnDashboardModel.FromDevices(devices, DateTimeOffset.UtcNow);
+            // questo PC si vede in linea quando la sua VPN è accesa (lo sa lui prima del server)
+            var view = fromServer with { Rows = PlanciaModel.WithThisPc(fromServer.Rows, _host.MyAddress, _host.IsOn) };
             _rows = PlanciaModel.Ordered(view.Rows, _host.MyAddress);
             _summary.Text = VpnDashboardModel.Summary(view);
             if (view.Status == VpnDashboardStatus.Empty)
@@ -441,16 +545,17 @@ internal sealed class PlanciaForm : Form
         var row = Selected;
         bool any = row is not null && row.Address.Length > 0;
         bool mine = row is not null && PlanciaModel.IsThisPc(row, _host.MyAddress);
+        // questo PC: nessuna azione verso sé stesso (resta il clic destro per copiare il nome o rinominarlo)
         _rdp.Enabled = any && !mine;
         _share.Enabled = any && !mine;
-        _probe.Enabled = any;
-        _copy.Enabled = any;
+        _probe.Enabled = any && !mine;
+        _copy.Enabled = any && !mine;
         var block = row is null ? "Scegli un PC dall'elenco." : PlanciaModel.SendBlockReason(row, _host.MyAddress, _net.Account.Username);
-        _send.Enabled = row is not null && block is null && _net.Account.SignedIn;
+        _send.Enabled = row is not null && !mine && block is null && _net.Account.SignedIn;
         _tips.SetToolTip(_send, block ?? "Invia uno o più file a questo PC (puoi anche trascinarli sul PC nell'elenco).");
         _sendText.Enabled = _send.Enabled;
         _tips.SetToolTip(_sendText, block ?? "Manda un testo breve (per esempio quello che hai negli appunti): sull'altro PC si copia con un clic.");
-        _wake.Enabled = row is not null && _host.Watcher.CanWake(row);
+        _wake.Enabled = row is not null && !mine && _host.Watcher.CanWake(row);
         _tips.SetToolTip(_wake, row is null ? "Scegli un PC spento dall'elenco."
             : row.Connected ? "È già acceso."
             : _wake.Enabled ? "Lo accende da lontano (Wake-on-LAN) con l'aiuto di un PC acceso nella sua stessa rete."
@@ -466,7 +571,10 @@ internal sealed class PlanciaForm : Form
         try
         {
             bool inRdpManager = RemoteDesktopLauncher.Open(row.Name, row.Address, _rdpManager is null ? "" : _rdpManager);
-            SetStatus(inRdpManager ? $"Desktop remoto verso {row.Name}: si apre in RdpManager…" : $"Desktop remoto verso {row.Name} ({row.Address})…");
+            SetStatus(inRdpManager ? $"Desktop remoto verso {row.Name}: si apre in RdpManager…"
+                : RdpManagerLauncher.InstalledVersion() is { } old
+                    ? $"Desktop remoto verso {row.Name} ({row.Address}) con Windows: RdpManager {old.ToString(3)} è troppo vecchio per aprirlo lì, aggiornalo alla {RdpManagerLauncher.MinimumVersion.ToString(3)} o più nuova."
+                    : $"Desktop remoto verso {row.Name} ({row.Address})…");
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
@@ -533,6 +641,84 @@ internal sealed class PlanciaForm : Form
         {
             SetStatus("Gli appunti sono occupati da un altro programma: riprova.");
         }
+    }
+
+    private async void RenameSelected()
+    {
+        if (Selected is not { } row || !PlanciaModel.IsMine(row, _net.Account.Username))
+            return;
+        bool mine = PlanciaModel.IsThisPc(row, _host.MyAddress);
+        string newName;
+        using (var form = new RenameForm(row.Device, mine))
+        {
+            if (form.ShowDialog(this) != DialogResult.OK)
+                return;
+            newName = form.NewName;
+        }
+        BeginBusy($"Rinomino {row.Device}…");
+        try
+        {
+            await _net.RenameDeviceAsync(row.Device, newName, _closing.Token);
+            // gli avvisi «quando si accende» seguono il nome nuovo
+            if (_host.Watcher.Follow.Contains(row.Device))
+            {
+                _host.Watcher.Follow.Set(row.Device, false);
+                _host.Watcher.Follow.Set(newName, true);
+            }
+            SetStatus($"Fatto: «{row.Device}» ora si chiama «{newName}» su tutti i PC del tuo account.");
+        }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (SyncServerException ex)
+        {
+            SetStatus(PlanciaModel.RenameError(ex.Code, ex.Message, newName));
+        }
+        catch (Exception ex) when (ex is SyncUnreachableException or HttpRequestException or InvalidOperationException)
+        {
+            SetStatus("Il PC non si è rinominato: " + ex.Message);
+        }
+        finally
+        {
+            EndBusy();
+        }
+        await LoadDevicesAsync(userAsked: false);
+    }
+
+    private async void RemoveSelected()
+    {
+        if (Selected is not { } row || !PlanciaModel.CanRemove(row, _host.MyAddress, _net.Account.Username))
+            return;
+        var answer = MessageBox.Show(this,
+            $"Togliere «{row.Device}» ({row.Address}) dalla rete marshmelloVPN?\n\nFallo solo per un PC che non usi più (o vecchio doppione di un PC che ora ha un altro nome): se quel PC si riaccende con marshmelloVPN, si registra di nuovo da solo.",
+            "marshmelloVPN", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (answer != DialogResult.Yes)
+            return;
+        BeginBusy($"Tolgo {row.Device} dalla rete…");
+        try
+        {
+            await _net.RemoveDeviceAsync(row.Device, _closing.Token);
+            _host.Watcher.Follow.Set(row.Device, false);
+            SetStatus($"«{row.Device}» non è più nella rete.");
+        }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (SyncServerException ex)
+        {
+            SetStatus("Il PC non si è tolto: " + ex.Message);
+        }
+        catch (Exception ex) when (ex is SyncUnreachableException or HttpRequestException or InvalidOperationException)
+        {
+            SetStatus("Il PC non si è tolto: " + ex.Message);
+        }
+        finally
+        {
+            EndBusy();
+        }
+        await LoadDevicesAsync(userAsked: false);
     }
 
     private void ToggleFollow()

@@ -56,6 +56,29 @@ internal sealed class NetworkBackend
         return devices;
     }
 
+    /// <summary>Rinomina un PC del proprio account sul server (lo vedono così tutti i PC dell'account).</summary>
+    public async Task RenameDeviceAsync(string name, string newName, CancellationToken ct = default)
+    {
+        await _session.CallAsync(async (token, c) =>
+        {
+            using var client = new VpnDashboardClient(Account.ServerUrl);
+            await client.RenameDeviceAsync(token, name, newName, c);
+            return true;
+        }, ct);
+        _deviceName = null; // se era questo PC, il nome per lo scambio di file si rilegge dall'elenco
+    }
+
+    /// <summary>Toglie dalla rete un PC del proprio account.</summary>
+    public async Task RemoveDeviceAsync(string name, CancellationToken ct = default)
+    {
+        await _session.CallAsync(async (token, c) =>
+        {
+            using var client = new VpnDashboardClient(Account.ServerUrl);
+            await client.RemoveDeviceAsync(token, name, c);
+            return true;
+        }, ct);
+    }
+
     /// <summary>L'elenco dei PC è stato appena letto (dalla plancia o dall'occhiata dell'icona).</summary>
     public event Action<IReadOnlyList<VpnDashboardDevice>>? DevicesLoaded;
 

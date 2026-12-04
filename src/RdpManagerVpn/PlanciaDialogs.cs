@@ -53,18 +53,29 @@ internal static class RdpManagerLauncher
     }
 
     /// <summary>Il file esiste e la sua versione è almeno <see cref="MinimumVersion"/>.</summary>
-    public static bool IsUsable(string exe)
+    public static bool IsUsable(string exe) => VersionOf(exe) is { } v && v >= MinimumVersion;
+
+    /// <summary>La versione di RdpManager installato anche se troppo vecchio (null se non c'è): per dire di aggiornarlo.</summary>
+    public static Version? InstalledVersion()
+    {
+        foreach (var dir in Candidates())
+            if (VersionOf(Path.Combine(dir, "RdpManager.exe")) is { } v)
+                return v;
+        return null;
+    }
+
+    private static Version? VersionOf(string exe)
     {
         try
         {
             if (!File.Exists(exe))
-                return false;
+                return null;
             var info = FileVersionInfo.GetVersionInfo(exe);
-            return new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart) >= MinimumVersion;
+            return new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            return false;
+            return null;
         }
     }
 
@@ -345,5 +356,145 @@ internal static class AdapterAddress
         {
             return null;
         }
+    }
+}
+
+/// <summary>«Rinomina…» della plancia: il nome nuovo di un PC del proprio account (lo vedranno tutti i PC dell'account).</summary>
+internal sealed class RenameForm : Form
+{
+    private readonly TextBox _name = new() { Width = 340 };
+    private readonly Label _error = new() { AutoSize = true, ForeColor = Color.FromArgb(190, 50, 50), MaximumSize = new Size(360, 0) };
+    private readonly Button _ok = new() { Text = "Rinomina", AutoSize = true };
+    private readonly string _current;
+
+    public RenameForm(string current, bool thisPc)
+    {
+        _current = current;
+        Text = thisPc ? "Rinomina questo PC" : $"Rinomina {current}";
+        Font = new Font("Segoe UI", 10f);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        ShowInTaskbar = false;
+        Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice, brand: true);
+        _name.Text = current;
+        var hint = new Label
+        {
+            AutoSize = true, MaximumSize = new Size(360, 0), ForeColor = Color.FromArgb(105, 110, 120), Margin = new Padding(0, 0, 0, 8),
+            Text = "Il nome nuovo lo vedono tutti i PC del tuo account (anche RdpManager). Lettere senza accenti, cifre, spazio e . _ -",
+        };
+        var cancel = new Button { Text = "Annulla", AutoSize = true, DialogResult = DialogResult.Cancel };
+        var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill, Margin = new Padding(0, 10, 0, 0) };
+        buttons.Controls.AddRange([cancel, _ok]);
+        var layout = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, Padding = new Padding(14), Dock = DockStyle.Fill };
+        layout.Controls.Add(new Label { AutoSize = true, Text = "Nome del PC" });
+        layout.Controls.Add(_name);
+        layout.Controls.Add(hint);
+        layout.Controls.Add(_error);
+        layout.Controls.Add(buttons);
+        Controls.Add(layout);
+        AcceptButton = _ok;
+        CancelButton = cancel;
+        _name.TextChanged += (_, _) => Check();
+        _ok.Click += (_, _) => { if (Check()) { DialogResult = DialogResult.OK; Close(); } };
+        Check();
+        Shown += (_, _) => { _name.Focus(); _name.SelectAll(); };
+    }
+
+    public string NewName => _name.Text.Trim();
+
+    private bool Check()
+    {
+        bool valid = PlanciaModel.ValidDeviceName(NewName);
+        _error.Text = NewName.Length == 0 || valid ? "" : "Solo lettere senza accenti, cifre, spazio e . _ - (al massimo 64).";
+        _ok.Enabled = valid && NewName != _current;
+        return _ok.Enabled;
+    }
+}
+
+/// <summary>
+/// Il marshmallow che saltella nella striscia dell'aggiornamento: salta mentre si scarica e si installa, fa qualche salto di
+/// gioia quando è aggiornata, sta fermo quando aspetta un clic. Disegnato con doppio buffer, senza sfarfallii.
+/// </summary>
+internal sealed class BouncingMarshmallow : Control
+{
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 33 };
+    private Bitmap? _image;
+    private MarshmallowMood _mood = MarshmallowMood.Felice;
+    private bool _brand = true;
+    private int _frame;
+    private int _framesLeft = -1; // -1 = salta finché non lo si ferma
+
+    public BouncingMarshmallow()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        _timer.Tick += (_, _) =>
+        {
+            _frame++;
+            if (_framesLeft > 0 && --_framesLeft == 0)
+                _timer.Stop();
+            Invalidate();
+        };
+    }
+
+    /// <summary>Quale marshmallow e come: <paramref name="bounces"/> = 0 fermo, null sempre, n = n salti e poi fermo.</summary>
+    public void Set(MarshmallowMood mood, bool brand, int? bounces)
+    {
+        if (_image is null || mood != _mood || brand != _brand)
+        {
+            _mood = mood;
+            _brand = brand;
+            _image?.Dispose();
+            _image = null;
+        }
+        if (bounces == 0)
+        {
+            _timer.Stop();
+            _frame = 0;
+        }
+        else if (!_timer.Enabled || bounces is not null)
+        {
+            _framesLeft = bounces is { } n ? n * BounceFrames : -1;
+            _frame = 0;
+            _timer.Start();
+        }
+        Invalidate();
+    }
+
+    private const int BounceFrames = 24; // un salto ogni ~0,8 secondi
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        using (var bg = new SolidBrush(Parent?.BackColor ?? BackColor))
+            e.Graphics.FillRectangle(bg, ClientRectangle);
+        int size = (int)(Math.Min(Width, Height) * 0.78);
+        if (size < 8)
+            return;
+        if (_image is null || _image.Width != size)
+        {
+            _image?.Dispose();
+            _image = MarshmallowIcon.Render(size, _mood, _brand);
+        }
+        double phase = _timer.Enabled ? (_frame % BounceFrames) / (double)BounceFrames : 0;
+        double lift = Math.Sin(phase * Math.PI); // 0 a terra, 1 in alto
+        double squash = phase < 0.12 || phase > 0.88 ? 0.1 * (1 - Math.Abs(phase < 0.5 ? phase : 1 - phase) / 0.12) : 0; // schiacciato quando tocca terra
+        int w = (int)(size * (1 + squash)), h = (int)(size * (1 - squash));
+        int x = (Width - w) / 2;
+        int y = Height - h - (int)(lift * (Height - size) ) - 1;
+        e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        e.Graphics.DrawImage(_image, new Rectangle(x, Math.Max(0, y), w, h));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _timer.Dispose();
+            _image?.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }

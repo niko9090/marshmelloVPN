@@ -135,5 +135,6 @@ riuscita RdpManager **non deve** ricreare il suo servizio `RdpManagerVpn`.
 
 Release su [github.com/niko9090/marshmelloVPN/releases](https://github.com/niko9090/marshmelloVPN/releases), tag `vX.Y.Z`,
 con due allegati: `RdpManagerVPN-Setup.exe` (installer generico) e `SHA256SUMS.txt` (righe `<sha256>  <nome>`). L'icona legge
-`https://api.github.com/repos/niko9090/marshmelloVPN/releases/latest` all'avvio e ogni 12 ore; un installer il cui SHA256
+`https://api.github.com/repos/niko9090/marshmelloVPN/releases/latest` all'avvio e ogni ora (e di nuovo subito prima di
+installare, per prendere sempre l'ultima); un installer il cui SHA256
 non coincide con `SHA256SUMS.txt` non viene mai avviato.

@@ -1,5 +1,36 @@
 # Novità di marshmelloVPN
 
+## 2.2.2
+
+**L'aggiornamento installa sempre l'ultima versione**
+- Prima l'icona controllava ogni 12 ore e «Installa» scaricava la versione trovata allora, anche se nel frattempo ne era
+  uscita una più nuova: si aggiornava, ma non all'ultima (e dopo c'era subito un altro aggiornamento). Ora, prima di
+  scaricare, guarda qual è l'ultima e installa quella; e controlla ogni ora.
+
+**L'aggiornamento si vede nella plancia**
+- Niente più finestra dell'installer: nella plancia una striscia con il marshmallow che saltella mostra cosa succede
+  (scaricamento con la percentuale, controllo del file, richiesta di Windows, installazione). Poi marshmelloVPN si riapre
+  da sola e la plancia dice «Fatto! marshmelloVPN è aggiornata», con «Cosa c'è di nuovo».
+- La versione è nella barra del titolo della plancia (per esempio «marshmelloVPN 2.2.2»).
+
+**Rinomina dei PC**
+- Clic destro su un PC del tuo account → «Rinomina…» (o F2). Il nome nuovo lo vedono tutti i PC dell'account, anche in
+  RdpManager; indirizzo e collegamento restano. Anche il nome di rete cambia (per esempio `studio.vpn`).
+- «Togli dalla rete…» toglie un PC spento del tuo account che non usi più (per esempio il vecchio doppione di questo PC
+  rimasto con il nome di prima).
+
+**Questo PC**
+- La riga di questo PC è «In linea · sei qui» quando la sua VPN è accesa (prima poteva risultare scollegata), e i pulsanti
+  sono spenti: non serve aprire il desktop remoto o mandare file a sé stessi.
+
+**Icone**
+- Fino alla 2.0 marshmelloVPN aveva l'icona di RdpManager e Windows la teneva in memoria (menu Start, barra delle
+  applicazioni, App installate). Ora l'installazione fa ricaricare le icone: resta solo il marshmallow.
+
+**Desktop remoto**
+- Se RdpManager è installato ma è più vecchio della 1.22, il desktop remoto si apre con Windows e la plancia dice di
+  aggiornare RdpManager per aprirlo lì.
+
 ## 2.2.1
 
 **Connessione più stabile sui portatili**

@@ -19,6 +19,36 @@ public static class PlanciaModel
     public static string DeviceName(IEnumerable<VpnDashboardRow> rows, string myAddress, string machineName) =>
         rows.FirstOrDefault(r => IsThisPc(r, myAddress))?.Device ?? VpnProvisioning.SafeName(machineName);
 
+    /// <summary>
+    /// La riga di questo PC come la si vede da qui: in linea quando la VPN di questo PC è accesa (il server lo saprebbe solo
+    /// al prossimo contatto, e da qui lo si sa già), «VPN spenta» altrimenti. Le altre righe restano come le dà il server.
+    /// </summary>
+    public static IReadOnlyList<VpnDashboardRow> WithThisPc(IEnumerable<VpnDashboardRow> rows, string myAddress, bool tunnelOn) =>
+        rows.Select(r => IsThisPc(r, myAddress)
+            ? r with { Connected = tunnelOn, StateText = tunnelOn ? "In linea · sei qui" : "VPN spenta", LastContactText = tunnelOn ? "adesso" : r.LastContactText }
+            : r).ToList();
+
+    /// <summary>Si può rinominare (o togliere) solo un PC del proprio account; con un server vecchio (senza proprietario) no.</summary>
+    public static bool IsMine(VpnDashboardRow row, string username) =>
+        username.Length > 0 && row.Owner is { Length: > 0 } owner && string.Equals(owner, username, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Si toglie dalla rete solo un PC del proprio account, spento e diverso da questo (un PC vecchio rimasto nell'elenco).</summary>
+    public static bool CanRemove(VpnDashboardRow row, string myAddress, string username) =>
+        IsMine(row, username) && !row.Connected && !IsThisPc(row, myAddress);
+
+    /// <summary>Le stesse regole del server per il nome di un PC: da 1 a 64 caratteri tra lettere, cifre, spazio e . _ -</summary>
+    public static bool ValidDeviceName(string? name) =>
+        name is { Length: >= 1 and <= 64 } && name.Trim() == name && name.All(c => c is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '.' or '_' or ' ' or '-');
+
+    /// <summary>Il messaggio per un rinomina non riuscito (codice d'errore del server).</summary>
+    public static string RenameError(string code, string serverMessage, string newName) => code switch
+    {
+        "name_taken" => $"C'è già un PC che si chiama «{newName}» nel tuo account. Se è un PC vecchio che non usi più, toglilo prima dalla rete (clic destro → «Togli dalla rete…»).",
+        "invalid_name" => "Nome non valido: usa da 1 a 64 caratteri tra lettere senza accenti, cifre, spazio e . _ -",
+        "not_found" => "Questo PC non è (più) nel tuo account: aggiorna l'elenco.",
+        _ => "Il PC non si è rinominato: " + serverMessage,
+    };
+
     /// <summary>Questo PC prima, poi quelli in linea, poi per nome.</summary>
     public static IReadOnlyList<VpnDashboardRow> Ordered(IEnumerable<VpnDashboardRow> rows, string myAddress) =>
         rows.OrderByDescending(r => IsThisPc(r, myAddress))

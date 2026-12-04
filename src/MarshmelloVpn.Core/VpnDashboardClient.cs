@@ -52,6 +52,52 @@ public sealed class VpnDashboardClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// Rinomina un PC del proprio account (<c>POST v1/vpn/devices/{nome}/rename</c>): il nome nuovo lo vedono tutti i PC
+    /// dell'account; chiave e indirizzo restano. Errori: <c>invalid_name</c> (400), <c>not_found</c> (404, non è un PC del
+    /// tuo account), <c>name_taken</c> (409).
+    /// </summary>
+    public async Task RenameDeviceAsync(string token, string name, string newName, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, "v1/vpn/devices/" + Uri.EscapeDataString(name) + "/rename")
+        {
+            Content = JsonContent(new { name = newName }),
+        };
+        await SendAsync(req, token, ct);
+    }
+
+    /// <summary>Toglie dalla rete un PC del proprio account (<c>DELETE v1/vpn/devices/{nome}</c>): un PC vecchio che non c'è più.</summary>
+    public async Task RemoveDeviceAsync(string token, string name, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Delete, "v1/vpn/devices/" + Uri.EscapeDataString(name));
+        await SendAsync(req, token, ct);
+    }
+
+    private static StringContent JsonContent(object value) =>
+        new(JsonSerializer.Serialize(value), System.Text.Encoding.UTF8, "application/json");
+
+    private async Task SendAsync(HttpRequestMessage req, string token, CancellationToken ct)
+    {
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        try
+        {
+            using var r = await _http.SendAsync(req, ct);
+            if (r.StatusCode is HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout)
+                throw new SyncUnreachableException(
+                    $"Il server di sincronizzazione è spento o si sta riavviando (errore {(int)r.StatusCode}).", serverDown: true);
+            if (!r.IsSuccessStatusCode)
+                throw Error(r.StatusCode, await r.Content.ReadAsStringAsync(ct));
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new SyncUnreachableException("Il server di sincronizzazione non è raggiungibile.", ex);
+        }
+        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new SyncUnreachableException("Il server di sincronizzazione non risponde.", ex);
+        }
+    }
+
     internal static SyncServerException Error(HttpStatusCode status, string raw)
     {
         string code = status == HttpStatusCode.Unauthorized ? "unauthorized" : "error";

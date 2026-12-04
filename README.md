@@ -41,11 +41,12 @@ Disinstallazione: da *Impostazioni › App* («marshmelloVPN»). Toglie servizio
 
 ## Aggiornamenti
 
-L'icona controlla da sola le release di questo repository **all'avvio e ogni 12 ore**, e subito quando si apre la plancia.
+L'icona controlla da sola le release di questo repository **all'avvio e ogni ora**, e subito quando si apre la plancia.
 Quando c'è una versione nuova compare un fumetto e la plancia lo dice in alto: con «Installa adesso» (o con «Installa
-aggiornamento» nel menu dell'icona) scarica `RdpManagerVPN-Setup.exe`,
-lo confronta con `SHA256SUMS.txt` della stessa release e, solo se coincide, lo avvia come amministratore in modo
-silenzioso. Servizio e icona si fermano per pochi secondi e ripartono da soli; profilo e impostazioni restano.
+aggiornamento» nel menu dell'icona) riguarda qual è l'ultima release, scarica il suo `RdpManagerVPN-Setup.exe`,
+lo confronta con `SHA256SUMS.txt` della stessa release e, solo se coincide, lo avvia come amministratore senza finestre
+(`/VERYSILENT`). Ogni passo si vede nella plancia, con la percentuale dello scaricamento. Servizio e icona si fermano per
+pochi secondi e ripartono da soli, la plancia si riapre con «aggiornata»; profilo e impostazioni restano.
 «Cerca aggiornamenti» nel menu fa il controllo subito.
 
 Chi ha una 1.x (il client era pubblicato con RdpManager) installa la 2.0 sopra: stesso programma, stesso servizio, stessi dati.
