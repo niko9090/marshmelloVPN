@@ -16,12 +16,45 @@ public sealed class InnoSetupFactAttribute : FactAttribute
     }
 }
 
+/// <summary>
+/// Come <see cref="InnoSetupFactAttribute"/>, ma solo senza diritti di amministratore, come sui PC dove l'installer si
+/// bloccava. Da amministratore (le macchine di GitHub) Inno Setup crea una cartella temporanea «protetta», con permessi
+/// propri, e il blocco simulato con i permessi della cartella non la raggiunge: la prova non direbbe nulla.
+/// </summary>
+public sealed class InnoSetupNotElevatedFactAttribute : FactAttribute
+{
+    public InnoSetupNotElevatedFactAttribute()
+    {
+        if (DummyInnoInstaller.FindIscc() is null)
+            Skip = "Prova con un installer di Inno Setup vero: serve Inno Setup 6 (ISCC.exe).";
+        else if (DummyInnoInstaller.IsElevated)
+            Skip = "Da amministratore Inno Setup protegge la sua cartella temporanea: il blocco si prova solo da utente normale.";
+    }
+}
+
 /// <summary>Un installer minimo di Inno Setup: nessun registro, nessun disinstallatore, copia solo un file di testo dove dice /DIR.</summary>
 public sealed class DummyInnoInstaller : IDisposable
 {
     public string Folder { get; } = Path.Combine(Path.GetTempPath(), "mvpn-inno-" + Guid.NewGuid().ToString("N"));
     public string SetupPath => Path.Combine(Folder, "setup", "ProvaTemp-Setup.exe");
     public const string PayloadName = "prova.txt";
+
+    /// <summary>Vero se le prove girano da amministratore con i diritti attivi (sulle macchine di GitHub sempre).</summary>
+    public static bool IsElevated
+    {
+        get
+        {
+            using var me = WindowsIdentity.GetCurrent();
+            return new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+    }
+
+    /// <summary>
+    /// Il registro dell'installer dice dove ha messo la sua cartella temporanea: «Created temporary directory: …», oppure
+    /// «Created protected temporary directory: …» quando gira da amministratore.
+    /// </summary>
+    public static void AssertTempDirectoryUnder(string logText, string expectedPrefix)
+        => Assert.Matches(@"Created (protected )?temporary directory: " + System.Text.RegularExpressions.Regex.Escape(expectedPrefix), logText);
 
     public static string? FindIscc()
     {
@@ -120,7 +153,17 @@ public sealed class ElevatedInstallerTests : IClassFixture<DummyInnoInstaller>, 
         return setup;
     }
 
-    [InnoSetupFact]
+    [Theory]
+    [InlineData(@"2026-12-04 10:12:01.120   Created temporary directory: C:\Users\x\AppData\Local\{0}\tmp-installer-a1b2c3d4e5f6\is-ABCDEFGHIJ.tmp")] // utente normale
+    [InlineData(@"2026-12-04 11:13:52.706   Created protected temporary directory: C:\Users\x\AppData\Local\{0}\tmp-installer-a1b2c3d4e5f6\is-6JJJOL7D6I.tmp")] // amministratore (GitHub)
+    public void RegistroInno_CartellaTemporanea_SiRiconosceDaUtenteEDaAmministratore(string lineFormat)
+    {
+        var folder = @"C:\Users\x\AppData\Local\App (prova)\tmp-installer-";
+        DummyInnoInstaller.AssertTempDirectoryUnder(string.Format(lineFormat, "App (prova)"), folder);
+        Assert.ThrowsAny<Exception>(() => DummyInnoInstaller.AssertTempDirectoryUnder(string.Format(lineFormat, "Altra"), folder));
+    }
+
+    [InnoSetupNotElevatedFact]
     public void InnoVero_ConTempBloccata_SiFermaComeSuiPcDelProblema()
     {
         var blocked = _inno.CreateNoExecuteFolder();
@@ -151,7 +194,7 @@ public sealed class ElevatedInstallerTests : IClassFixture<DummyInnoInstaller>, 
         }
 
         Assert.True(File.Exists(Path.Combine(_dir, "inst", DummyInnoInstaller.PayloadName)));
-        Assert.Contains("Created temporary directory: " + Path.Combine(_dir, "aggiornamenti", ElevatedInstaller.FolderPrefix), File.ReadAllText(log));
+        DummyInnoInstaller.AssertTempDirectoryUnder(File.ReadAllText(log), Path.Combine(_dir, "aggiornamenti", ElevatedInstaller.FolderPrefix));
         Assert.False(Directory.Exists(stale)); // le cartelle rimaste dagli aggiornamenti precedenti si tolgono
     }
 
