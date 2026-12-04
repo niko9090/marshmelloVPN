@@ -14,6 +14,9 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
     /// <summary>Quando il servizio ha acceso questo tunnel (facoltativo: manca nei file scritti da versioni vecchie).</summary>
     public DateTime? StartedUtc { get; init; }
 
+    /// <summary>«Uscita da casa» (numero di <see cref="VpnExitState"/>; 0 = spenta, anche nei file delle versioni vecchie).</summary>
+    public VpnExitState Exit { get; init; }
+
     /// <summary>
     /// Tunnel acceso ma il server non ha mai risposto: nessun handshake da più di <paramref name="grace"/> dall'accensione,
     /// oppure l'ultimo è più vecchio di <paramref name="staleAfter"/>. In questo caso il desktop remoto non può funzionare.
@@ -27,7 +30,8 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
         "tx=" + TxBytes,
         "rx=" + RxBytes,
         "aggiornato=" + UpdatedUtc.ToFileTimeUtc(),
-        StartedUtc is { } s ? "avviato=" + s.ToFileTimeUtc() : "") .Trim('\n') + "\n";
+        StartedUtc is { } s ? "avviato=" + s.ToFileTimeUtc() : "",
+        Exit != VpnExitState.Spenta ? "uscita=" + (int)Exit : "").Replace("\n\n", "\n").Trim('\n') + "\n";
 
     /// <summary>Legge il file di stato; null se è incompleto o rovinato.</summary>
     public static VpnStatus? Parse(string? text)
@@ -49,6 +53,8 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
         return new VpnStatus(hs == 0 ? null : DateTime.FromFileTimeUtc(hs), (ulong)tx, (ulong)rx, DateTime.FromFileTimeUtc(up))
         {
             StartedUtc = values.TryGetValue("avviato", out var st) ? FromFileTime(st) : null,
+            Exit = values.TryGetValue("uscita", out var ex) && ex is >= 0 and <= 9 && Enum.IsDefined((VpnExitState)(int)ex)
+                ? (VpnExitState)(int)ex : VpnExitState.Spenta,
         };
     }
 

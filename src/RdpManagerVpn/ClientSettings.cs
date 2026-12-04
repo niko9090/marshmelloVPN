@@ -11,6 +11,12 @@ public sealed record ClientSettings
     /// <summary>Se il tunnel cade (o il server non risponde più) il servizio lo ricrea da solo.</summary>
     public bool RiconnettiDaSolo { get; init; } = true;
 
+    /// <summary>
+    /// «Uscita da casa»: tutto il traffico verso Internet passa dal tunnel ed esce dalla rete del server. Se il server non
+    /// lo permette il servizio la spegne da solo (e lo scrive nel file di stato).
+    /// </summary>
+    public bool UscitaDaCasa { get; init; }
+
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
     /// <summary>File assente, vuoto o rovinato: valori predefiniti (le impostazioni non devono mai impedire l'avvio).</summary>

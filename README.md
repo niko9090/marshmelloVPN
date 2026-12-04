@@ -9,10 +9,17 @@ dal PC dell'assistenza si raggiunge in desktop remoto anche quando il PC è fuor
 - un'**icona nell'area di notifica** a forma di marshmallow mostra lo stato con la faccia (felice: collegata; triste: c'è
   un problema; addormentato: spenta) e ha nel menu Connetti/Disconnetti, «Avvia con Windows», «Riconnetti da solo se
   cade», «Carica file di configurazione…» e «Cerca aggiornamenti»;
-- la **plancia** (doppio clic sull'icona) mostra questo PC e tutti i PC della rete, in linea o no, con desktop remoto,
-  invio di file (anche trascinandoli), cartelle condivise, verifica del collegamento e copia dell'indirizzo; i file
-  mandati dagli altri PC dello stesso account si accettano o rifiutano da una richiesta. Usa l'account del server di
-  RdpManager (preso da RdpManager se c'è, altrimenti «Accedi…»);
+- la **plancia** (doppio clic sull'icona) mostra questo PC e tutti i PC della rete, in linea o no, con desktop remoto
+  (in RdpManager 1.22+ con le credenziali salvate, altrimenti con Connessione Desktop remoto), invio di file (anche
+  trascinandoli) e di testi, cartelle condivise, verifica del collegamento, accensione da lontano (Wake-on-LAN tramite un
+  PC acceso della stessa rete), avvisi quando un PC si accende o si spegne e copia dell'indirizzo; i file mandati dagli
+  altri PC dello stesso account si accettano o rifiutano da una richiesta. Usa l'account del server di RdpManager (preso
+  da RdpManager se c'è, altrimenti «Accedi…»);
+- **nomi al posto dei numeri**: con la VPN collegata ogni PC si raggiunge come `nome.vpn` (il servizio li scrive in una
+  sezione sua del file hosts e li toglie a VPN spenta);
+- **uscita da casa** (facoltativa): tutto il traffico verso Internet passa dal server; se il server non lo permette si
+  spegne da sola. Sul server serve il NAT verso Internet (`server/wireguard-synology/scripts/uscita-da-casa.sh` nel
+  repository di RdpManager, applicato dal deploy);
 - la configurazione arriva da un file **`.rdpmconfig`** preparato da chi gestisce il server: la chiave privata nasce sul PC
   e non lo lascia mai, al server va solo quella pubblica.
 

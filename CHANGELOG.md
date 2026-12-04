@@ -1,5 +1,35 @@
 # Novità di marshmelloVPN
 
+## 2.2.0
+
+**Nomi al posto dei numeri**
+- Con la VPN collegata ogni PC si raggiunge anche col suo nome di rete: `pc-fisso.vpn` invece di `10.66.0.3`
+  (`\\pc-fisso.vpn` in Esplora file, desktop remoto verso `pc-fisso.vpn`). La plancia li mostra nella colonna «Nome di
+  rete» e li copia con «Copia nome di rete». A VPN spenta i nomi spariscono da soli.
+
+**Avvisi quando un PC si accende o si spegne**
+- Clic destro su un PC nella plancia → «Avvisami quando si accende o si spegne» (il PC prende la campanella 🔔). Il fumetto
+  arriva anche a plancia chiusa.
+
+**Accendi un PC spento (Wake-on-LAN)**
+- «Accendi» nella plancia: marshmelloVPN chiede a un PC acceso della stessa rete (casa, ufficio) di mandare il pacchetto
+  di accensione; se il PC spento è nella tua stessa rete lo manda direttamente questo PC.
+- marshmelloVPN impara come accendere un PC la prima volta che lo vede acceso. Sul PC da accendere il Wake-on-LAN deve
+  essere attivo (nel BIOS e nella scheda di rete; di solito funziona solo via cavo).
+
+**Invia testo**
+- «Invia testo…» manda un testo breve (si apre con quello che hai negli appunti) a un altro PC del tuo account: lì compare
+  una finestra con «Copia negli appunti».
+
+**Uscita da casa**
+- La spunta «Uscita da casa» (in alto nella plancia o nel menu dell'icona) fa passare tutto il traffico verso Internet dal
+  server: fuori casa navighi come se fossi a casa. marshmelloVPN prova subito che Internet risponda; se il server non lo
+  permette la spegne da sola e la VPN continua come prima.
+
+**Desktop remoto in RdpManager**
+- Con RdpManager 1.22 o più nuovo installato, «Desktop remoto» apre il PC in una scheda di RdpManager con le credenziali
+  salvate; senza, si apre la Connessione Desktop remoto di Windows come prima.
+
 ## 2.1.0
 
 **La plancia: una finestra vera per la VPN e per i PC della rete**

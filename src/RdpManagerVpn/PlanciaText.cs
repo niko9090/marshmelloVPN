@@ -44,6 +44,21 @@ public static class PlanciaText
         _ => Color.FromArgb(205, 120, 0),
     };
 
+    /// <summary>Riga sotto la spunta «Uscita da casa» nella plancia (vuota se è spenta).</summary>
+    public static string ExitText(VpnExitState state, bool vpnOn) => state switch
+    {
+        VpnExitState.Spenta => "",
+        _ when !vpnOn => "Si attiva quando la VPN è collegata.",
+        VpnExitState.Attiva => "Attiva: su Internet esci dalla rete del server (di casa).",
+        VpnExitState.NonDisponibile => "Non disponibile: il server non fa uscire il traffico su Internet. La VPN funziona come prima.",
+        _ => "Sto provando se Internet risponde passando dal server…",
+    };
+
+    /// <summary>Voce del menu dell'icona.</summary>
+    public static string ExitMenuText(VpnExitState state) => state == VpnExitState.NonDisponibile
+        ? "Uscita da casa (non disponibile sul server)"
+        : "Uscita da casa (tutto il traffico dal server)";
+
     /// <summary>Riga dell'aggiornamento disponibile, in alto nella plancia.</summary>
     public static string UpdateBanner(Version available) =>
         $"È disponibile marshmelloVPN {available.ToString(3)} (questa è la {AppInfo.VersionText}).";

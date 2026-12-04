@@ -41,9 +41,26 @@ public static class ServicePolicy
 /// </summary>
 public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileResult> loadProfile,
     Func<ClientSettings> loadSettings, Func<DateTime> now, Action<string> log,
-    Func<IReadOnlyList<System.Net.IPAddress>>? localAddresses = null)
+    Func<IReadOnlyList<System.Net.IPAddress>>? localAddresses = null,
+    Func<CancellationToken, Task<bool>>? internetCheck = null)
 {
+    /// <summary>Tentativi della prova di Internet con l'uscita accesa, prima di spegnerla da sola.</summary>
+    public const int ExitProbeAttempts = 3;
+    public static readonly TimeSpan ExitProbeRetry = TimeSpan.FromSeconds(5);
+    /// <summary>Con l'uscita accesa il server deve rispondere entro questo tempo; se no si riaccende senza e si riprova più tardi.</summary>
+    public static readonly TimeSpan ExitHandshakeTimeout = TimeSpan.FromSeconds(45);
+    public static readonly TimeSpan ExitPause = TimeSpan.FromMinutes(5);
+
+    private readonly Func<CancellationToken, Task<bool>> _internetCheck = internetCheck
+        ?? (ct => VpnExit.InternetRespondsAsync(TimeSpan.FromSeconds(4), ct));
     private DateTime _startedUtc;
+    private bool _exitApplied;     // il tunnel acceso ha l'uscita da casa
+    private bool _exitVerified;    // e la prova di Internet è riuscita
+    private bool _exitUnavailable; // il server non la permette: resta spenta finché non si toglie e rimette la spunta
+    private Task<bool>? _exitProbe;
+    private int _exitProbeFailures;
+    private DateTime _exitProbeNextUtc;
+    private DateTime _exitPausedUntilUtc = DateTime.MinValue; // nessuna risposta del server con l'uscita: pausa prima di riprovare
     private bool? _useLan;      // endpoint in uso (null = ancora da scegliere): ricordato finché il servizio gira
     private bool _lanKnown;     // l'endpoint in uso ha già dato un handshake
     private bool _hasAlternative;
@@ -52,11 +69,29 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     public VpnStatus? LastStatus { get; private set; }
     public bool Connected => runner.IsRunning;
 
+    /// <summary>Il profilo del tunnel acceso (senza l'uscita da casa), per indirizzo e reti della VPN; null se è spento.</summary>
+    public WireGuardConfig? ActiveProfile => runner.IsRunning ? _activeProfile : null;
+    private WireGuardConfig? _activeProfile;
+
+    /// <summary>Lo stato dell'uscita da casa per le impostazioni date (per il file di stato).</summary>
+    public VpnExitState ExitState(ClientSettings settings) =>
+        !settings.UscitaDaCasa ? VpnExitState.Spenta
+        : _exitUnavailable ? VpnExitState.NonDisponibile
+        : _exitApplied && _exitVerified ? VpnExitState.Attiva
+        : VpnExitState.InVerifica;
+
+    private bool WantsExit(ClientSettings settings) => settings.UscitaDaCasa && !_exitUnavailable && now() >= _exitPausedUntilUtc;
+
     /// <summary>Un passo. Restituisce false se il servizio deve arrendersi (errore e riconnessione disattivata).</summary>
     public bool Tick()
     {
         var settings = loadSettings();
         var t = now();
+        if (!settings.UscitaDaCasa)
+        {
+            _exitUnavailable = false; // spunta tolta: la prossima volta si riprova
+            _exitPausedUntilUtc = DateTime.MinValue;
+        }
         if (!runner.IsRunning)
         {
             if (t < _nextAttemptUtc)
@@ -73,10 +108,18 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
                 var cfg = profile.Config!;
                 _hasAlternative = cfg.LanEndpoint.Length > 0;
                 _useLan ??= _hasAlternative && VpnEndpointChoice.OnServerLan(cfg.LanEndpoint, (localAddresses ?? VpnEndpointChoice.LocalAddresses)());
-                runner.Start(VpnEndpointChoice.Apply(cfg, _useLan.Value), ClientPaths.AdapterName);
+                bool exit = WantsExit(settings);
+                runner.Start(VpnExit.Apply(VpnEndpointChoice.Apply(cfg, _useLan.Value), exit), ClientPaths.AdapterName);
                 _startedUtc = t;
                 LastStatus = null;
-                log(_hasAlternative ? $"Tunnel acceso (endpoint {(_useLan.Value ? "LAN" : "pubblico")})." : "Tunnel acceso.");
+                _activeProfile = cfg;
+                _exitApplied = exit;
+                _exitVerified = false;
+                _exitProbe = null;
+                _exitProbeFailures = 0;
+                _exitProbeNextUtc = t;
+                log((_hasAlternative ? $"Tunnel acceso (endpoint {(_useLan.Value ? "LAN" : "pubblico")})." : "Tunnel acceso.")
+                    + (exit ? " Uscita da casa: tutto il traffico passa dal server." : ""));
             }
             catch (Exception ex)
             {
@@ -87,7 +130,30 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             return true;
         }
 
+        if (WantsExit(settings) != _exitApplied)
+        {
+            log(settings.UscitaDaCasa ? "Uscita da casa accesa: riaccendo il tunnel." : "Uscita da casa spenta: riaccendo il tunnel.");
+            runner.Stop();
+            LastStatus = null;
+            _nextAttemptUtc = t;
+            return true;
+        }
         LastStatus = runner.ReadStatus() is { } read ? read with { StartedUtc = _startedUtc } : null;
+        if (_exitApplied && !_exitVerified && LastStatus?.LastHandshakeUtc is not null && CheckExit(t))
+            return true;
+        if (_exitApplied && !_exitVerified && LastStatus?.LastHandshakeUtc is null && t - _startedUtc > ExitHandshakeTimeout)
+        {
+            // con tutto il traffico nel tunnel il server non risponde nemmeno: si torna come prima e si riprova tra un po'
+            // (se non si facesse, il PC resterebbe senza Internet finché qualcuno non toglie la spunta)
+            _exitPausedUntilUtc = t + ExitPause;
+            log("Uscita da casa: il server non risponde con tutto il traffico nel tunnel. La sospendo e riprovo tra 5 minuti.");
+            runner.Stop();
+            LastStatus = null;
+            _nextAttemptUtc = t;
+            return true;
+        }
+        if (LastStatus is not null)
+            LastStatus = LastStatus with { Exit = ExitState(settings) };
         if (LastStatus?.LastHandshakeUtc is not null)
             _lanKnown = true;
         else if (_hasAlternative && !_lanKnown && settings.RiconnettiDaSolo && t - _startedUtc > VpnEndpointChoice.SwitchTimeout)
@@ -110,6 +176,42 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             LastStatus = null;
             _nextAttemptUtc = t;
         }
+        return true;
+    }
+
+    /// <summary>
+    /// Con l'uscita appena accesa e il server collegato: prova se Internet risponde passando dal tunnel. Se dopo
+    /// <see cref="ExitProbeAttempts"/> prove non risponde, il server non fa uscire il traffico: l'uscita si spegne da sola e
+    /// il tunnel si riaccende come prima. Restituisce true se ha spento il tunnel.
+    /// </summary>
+    private bool CheckExit(DateTime t)
+    {
+        if (_exitProbe is null)
+        {
+            if (t >= _exitProbeNextUtc)
+                _exitProbe = _internetCheck(CancellationToken.None);
+            return false;
+        }
+        if (!_exitProbe.IsCompleted)
+            return false;
+        bool ok = _exitProbe.IsCompletedSuccessfully && _exitProbe.Result;
+        _exitProbe = null;
+        if (ok)
+        {
+            _exitVerified = true;
+            log("Uscita da casa attiva: Internet risponde passando dal server.");
+            return false;
+        }
+        if (++_exitProbeFailures < ExitProbeAttempts)
+        {
+            _exitProbeNextUtc = t + ExitProbeRetry;
+            return false;
+        }
+        _exitUnavailable = true;
+        log("Uscita da casa non disponibile: passando dal server Internet non risponde (il server non fa uscire il traffico). La spengo.");
+        runner.Stop();
+        LastStatus = null;
+        _nextAttemptUtc = t;
         return true;
     }
 

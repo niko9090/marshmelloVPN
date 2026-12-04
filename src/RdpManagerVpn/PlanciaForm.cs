@@ -23,6 +23,14 @@ internal interface IPlanciaHost
     /// <summary>Indirizzo del server proposto per «Accedi…» (dal profilo VPN).</summary>
     string ServerGuess { get; }
 
+    /// <summary>Avvisi, nomi e accensione dei PC (l'occhiata dell'icona alla rete).</summary>
+    NetworkWatcher Watcher { get; }
+
+    /// <summary>«Uscita da casa»: la spunta e come sta andando.</summary>
+    bool ExitWanted { get; }
+    VpnExitState ExitState { get; }
+    void SetExit(bool on);
+
     /// <summary>Lo stato è cambiato (ogni 2 secondi l'icona lo rilegge).</summary>
     event EventHandler? Changed;
 }
@@ -30,7 +38,8 @@ internal interface IPlanciaHost
 /// <summary>
 /// La plancia di marshmelloVPN: in alto questo PC (stato con il marshmallow, numeri del tunnel, Connetti/Disconnetti) e
 /// l'aggiornamento se c'è; sotto i PC della rete (dal server, ogni 30 secondi) con le azioni: desktop remoto, invio di
-/// file (anche trascinandoli su un PC), cartelle condivise, verifica del collegamento, copia dell'indirizzo.
+/// file (anche trascinandoli su un PC) e di testi, cartelle condivise, verifica del collegamento, accensione da lontano,
+/// avvisi quando un PC si accende o si spegne, copia dell'indirizzo e del nome di rete (nome.vpn).
 /// </summary>
 internal sealed class PlanciaForm : Form
 {
@@ -45,6 +54,9 @@ internal sealed class PlanciaForm : Form
     private readonly Label _title = new() { AutoSize = true };
     private readonly Label _details = new() { AutoSize = true, ForeColor = Muted };
     private readonly Button _toggle = new() { AutoSize = true, Padding = new Padding(14, 6, 14, 6) };
+    private readonly CheckBox _exit = new() { AutoSize = true, Text = "Uscita da casa: tutto il traffico verso Internet passa dal server", Margin = new Padding(0, 8, 0, 0) };
+    private readonly Label _exitInfo = new() { AutoSize = true, ForeColor = Muted, Font = new Font("Segoe UI", 9f), Margin = new Padding(20, 0, 0, 0) };
+    private bool _settingExit;
 
     private readonly Panel _updateBar = new() { Dock = DockStyle.Top, Visible = false, BackColor = Color.FromArgb(255, 244, 206), Padding = new Padding(16, 8, 16, 8) };
     private readonly Label _updateText = new() { AutoSize = true, Anchor = AnchorStyles.Left };
@@ -66,6 +78,8 @@ internal sealed class PlanciaForm : Form
 
     private readonly Button _rdp = ActionButton("Desktop remoto");
     private readonly Button _send = ActionButton("Invia file…");
+    private readonly Button _sendText = ActionButton("Invia testo…");
+    private readonly Button _wake = ActionButton("Accendi");
     private readonly Button _share = ActionButton("Cartelle condivise");
     private readonly Button _probe = ActionButton("Verifica collegamento");
     private readonly Button _copy = ActionButton("Copia indirizzo");
@@ -79,6 +93,8 @@ internal sealed class PlanciaForm : Form
     private bool _loading;
     private int _busyCount;
     private readonly CancellationTokenSource _closing = new();
+    private readonly string? _rdpManager = RdpManagerLauncher.Find();
+    private readonly ToolStripMenuItem _followItem = new("Avvisami quando si accende o si spegne") { CheckOnClick = false };
 
     public PlanciaForm(IPlanciaHost host, NetworkBackend net)
     {
@@ -90,8 +106,8 @@ internal sealed class PlanciaForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = Page;
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(720, 480);
-        Size = new Size(920, 640);
+        MinimumSize = new Size(760, 500);
+        Size = new Size(1000, 660);
 
         BuildLayout();
         WireEvents();
@@ -114,7 +130,7 @@ internal sealed class PlanciaForm : Form
         _title.Margin = new Padding(0, 2, 0, 2);
         var texts = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Left, Margin = Padding.Empty };
         var pcLabel = new Label { AutoSize = true, Text = "Questo PC · " + Environment.MachineName, ForeColor = Muted, Font = new Font("Segoe UI", 9f), Margin = Padding.Empty };
-        texts.Controls.AddRange([pcLabel, _title, _details]);
+        texts.Controls.AddRange([pcLabel, _title, _details, _exit, _exitInfo]);
         _toggle.Anchor = AnchorStyles.Right;
         _toggle.Font = new Font("Segoe UI Semibold", 10.5f);
         header.Controls.Add(_face, 0, 0);
@@ -147,11 +163,12 @@ internal sealed class PlanciaForm : Form
         top.SetColumnSpan(_search, 4);
         _search.Margin = new Padding(0, 8, 0, 0);
 
-        _list.Columns.Add("Nome", LogicalToDeviceUnits(250));
-        _list.Columns.Add("Indirizzo VPN", LogicalToDeviceUnits(120));
-        _list.Columns.Add("Stato", LogicalToDeviceUnits(110));
-        _list.Columns.Add("Ultimo contatto", LogicalToDeviceUnits(140));
-        _list.Columns.Add("Account", LogicalToDeviceUnits(150));
+        _list.Columns.Add("Nome", LogicalToDeviceUnits(220));
+        _list.Columns.Add("Nome di rete", LogicalToDeviceUnits(175));
+        _list.Columns.Add("Indirizzo VPN", LogicalToDeviceUnits(105));
+        _list.Columns.Add("Stato", LogicalToDeviceUnits(95));
+        _list.Columns.Add("Ultimo contatto", LogicalToDeviceUnits(125));
+        _list.Columns.Add("Account", LogicalToDeviceUnits(140));
         _list.SmallImageList = Dots(LogicalToDeviceUnits(22));
         var listHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 4, 16, 8) };
         var listBorder = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(1) };
@@ -160,7 +177,7 @@ internal sealed class PlanciaForm : Form
         listHost.Controls.Add(listBorder);
 
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = Padding.Empty };
-        actions.Controls.AddRange([_rdp, _send, _share, _probe, _copy]);
+        actions.Controls.AddRange([_rdp, _send, _sendText, _share, _probe, _wake, _copy]);
         var bottom = new TableLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, ColumnCount = 2, Padding = new Padding(16, 0, 16, 12) };
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -171,20 +188,30 @@ internal sealed class PlanciaForm : Form
         _status.Height = LogicalToDeviceUnits(28);
 
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Desktop remoto", null, (_, _) => OpenRemoteDesktop());
-        menu.Items.Add("Invia file…", null, (_, _) => PickAndSend());
-        menu.Items.Add("Apri le cartelle condivise", null, (_, _) => OpenShares());
+        var miRdp = menu.Items.Add("Desktop remoto", null, (_, _) => OpenRemoteDesktop());
+        var miSend = menu.Items.Add("Invia file…", null, (_, _) => PickAndSend());
+        var miText = menu.Items.Add("Invia testo…", null, (_, _) => SendText());
+        var miShare = menu.Items.Add("Apri le cartelle condivise", null, (_, _) => OpenShares());
+        var miWake = menu.Items.Add("Accendi", null, (_, _) => Wake());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(_followItem);
+        _followItem.Click += (_, _) => ToggleFollow();
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Verifica collegamento", null, (_, _) => Probe());
         menu.Items.Add("Copia indirizzo", null, (_, _) => CopyAddress(false));
+        menu.Items.Add("Copia nome di rete (nome.vpn)", null, (_, _) => CopyHostName());
         menu.Items.Add("Copia nome", null, (_, _) => CopyAddress(true));
         menu.Opening += (_, e) =>
         {
             var row = Selected;
             if (row is null) { e.Cancel = true; return; }
-            menu.Items[0].Enabled = _rdp.Enabled;
-            menu.Items[1].Enabled = _send.Enabled;
-            menu.Items[2].Enabled = _share.Enabled;
+            miRdp.Enabled = _rdp.Enabled;
+            miSend.Enabled = _send.Enabled;
+            miText.Enabled = _sendText.Enabled;
+            miShare.Enabled = _share.Enabled;
+            miWake.Enabled = _wake.Enabled;
+            _followItem.Checked = _host.Watcher.Follow.Contains(row.Device);
+            _followItem.Enabled = !PlanciaModel.IsThisPc(row, _host.MyAddress);
         };
         _list.ContextMenuStrip = menu;
         menu.Items[0].Font = new Font(menu.Font, FontStyle.Bold);
@@ -199,6 +226,10 @@ internal sealed class PlanciaForm : Form
         _tips.SetToolTip(_send, "Invia uno o più file a questo PC (puoi anche trascinarli sul PC nell'elenco).");
         _tips.SetToolTip(_share, "Apre in Esplora file le cartelle condivise del PC (\\\\indirizzo).");
         _tips.SetToolTip(_probe, "Prova se il PC risponde e se il desktop remoto è attivo.");
+        _tips.SetToolTip(_rdp, _rdpManager is not null
+            ? "Si apre in RdpManager, in una scheda, con le credenziali salvate per quel PC."
+            : "Si apre con Connessione Desktop remoto di Windows (con RdpManager 1.22 o più nuovo si aprirebbe lì, con le credenziali salvate).");
+        _tips.SetToolTip(_exit, "Utile fuori casa: su Internet esci dalla connessione di casa (stesso indirizzo pubblico di casa).\nSe il server non lo permette, marshmelloVPN la spegne da sola.");
     }
 
     private static ImageList Dots(int size)
@@ -234,6 +265,9 @@ internal sealed class PlanciaForm : Form
         _list.DragDrop += OnDragDrop;
         _rdp.Click += (_, _) => OpenRemoteDesktop();
         _send.Click += (_, _) => PickAndSend();
+        _sendText.Click += (_, _) => SendText();
+        _wake.Click += (_, _) => Wake();
+        _exit.CheckedChanged += (_, _) => { if (!_settingExit) _host.SetExit(_exit.Checked); };
         _share.Click += (_, _) => OpenShares();
         _probe.Click += (_, _) => Probe();
         _copy.Click += (_, _) => CopyAddress(false);
@@ -275,6 +309,12 @@ internal sealed class PlanciaForm : Form
         _details.Text = PlanciaText.Details(_host.StatusText, _host.MyAddress, _host.Details, DateTime.UtcNow);
         _toggle.Text = _host.IsOn ? "Disconnetti" : "Connetti";
         _toggle.Enabled = _host.CanToggle;
+        _settingExit = true;
+        _exit.Checked = _host.ExitWanted;
+        _settingExit = false;
+        _exitInfo.Text = PlanciaText.ExitText(_host.ExitState, _host.IsOn);
+        _exitInfo.Visible = _exitInfo.Text.Length > 0;
+        _exitInfo.ForeColor = _host.ExitState == VpnExitState.NonDisponibile ? Color.FromArgb(190, 50, 50) : Muted;
 
         if (_host.AvailableUpdate is { } update)
         {
@@ -365,7 +405,9 @@ internal sealed class PlanciaForm : Form
             foreach (var row in _rows.Where(r => VpnDashboardModel.Matches(r, _search.Text)))
             {
                 bool mine = PlanciaModel.IsThisPc(row, me);
-                var item = new ListViewItem(mine ? row.Name + "  (questo PC)" : row.Name, row.Connected ? 0 : 1) { Tag = row };
+                bool followed = _host.Watcher.Follow.Contains(row.Device);
+                var item = new ListViewItem((followed ? "🔔 " : "") + (mine ? row.Name + "  (questo PC)" : row.Name), row.Connected ? 0 : 1) { Tag = row };
+                item.SubItems.Add(row.Address.Length > 0 ? VpnHostNames.HostNameFor(row.Device) : "");
                 item.SubItems.Add(row.Address);
                 item.SubItems.Add(row.StateText);
                 item.SubItems.Add(row.LastContactText);
@@ -406,6 +448,13 @@ internal sealed class PlanciaForm : Form
         var block = row is null ? "Scegli un PC dall'elenco." : PlanciaModel.SendBlockReason(row, _host.MyAddress, _net.Account.Username);
         _send.Enabled = row is not null && block is null && _net.Account.SignedIn;
         _tips.SetToolTip(_send, block ?? "Invia uno o più file a questo PC (puoi anche trascinarli sul PC nell'elenco).");
+        _sendText.Enabled = _send.Enabled;
+        _tips.SetToolTip(_sendText, block ?? "Manda un testo breve (per esempio quello che hai negli appunti): sull'altro PC si copia con un clic.");
+        _wake.Enabled = row is not null && _host.Watcher.CanWake(row);
+        _tips.SetToolTip(_wake, row is null ? "Scegli un PC spento dall'elenco."
+            : row.Connected ? "È già acceso."
+            : _wake.Enabled ? "Lo accende da lontano (Wake-on-LAN) con l'aiuto di un PC acceso nella sua stessa rete."
+            : WakePlanner.UnknownText(row.Name));
     }
 
     // ── azioni ──
@@ -416,8 +465,8 @@ internal sealed class PlanciaForm : Form
             return;
         try
         {
-            RemoteDesktopLauncher.Open(row.Name, row.Address);
-            SetStatus($"Desktop remoto verso {row.Name} ({row.Address})…");
+            bool inRdpManager = RemoteDesktopLauncher.Open(row.Name, row.Address, _rdpManager is null ? "" : _rdpManager);
+            SetStatus(inRdpManager ? $"Desktop remoto verso {row.Name}: si apre in RdpManager…" : $"Desktop remoto verso {row.Name} ({row.Address})…");
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
@@ -468,6 +517,91 @@ internal sealed class PlanciaForm : Form
         catch (System.Runtime.InteropServices.ExternalException)
         {
             SetStatus("Gli appunti sono occupati da un altro programma: riprova.");
+        }
+    }
+
+    private void CopyHostName()
+    {
+        if (Selected is not { } row || VpnHostNames.HostNameFor(row.Device) is not { Length: > 0 } host)
+            return;
+        try
+        {
+            Clipboard.SetText(host);
+            SetStatus($"Nome di rete «{host}» copiato: funziona con la VPN collegata (\\\\{host}, desktop remoto verso {host}).");
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            SetStatus("Gli appunti sono occupati da un altro programma: riprova.");
+        }
+    }
+
+    private void ToggleFollow()
+    {
+        if (Selected is not { } row)
+            return;
+        bool follow = !_host.Watcher.Follow.Contains(row.Device);
+        try
+        {
+            _host.Watcher.Follow.Set(row.Device, follow);
+            SetStatus(follow ? $"Ti avviso quando {row.Name} si accende o si spegne (anche a plancia chiusa)." : $"Niente più avvisi per {row.Name}.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SetStatus("L'avviso non si riesce a salvare: " + ex.Message);
+        }
+        FillList();
+    }
+
+    private async void SendText()
+    {
+        if (Selected is not { } row || !_sendText.Enabled)
+            return;
+        string? clip = null;
+        try
+        {
+            if (Clipboard.ContainsText())
+                clip = Clipboard.GetText();
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+        }
+        if (clip is not null && System.Text.Encoding.UTF8.GetByteCount(clip) > VpnTextMessage.MaxBytes)
+            clip = null;
+        using var form = new SendTextForm(row.Name, clip);
+        if (form.ShowDialog(this) != DialogResult.OK)
+            return;
+        BeginBusy($"Invio del testo a {row.Name}…");
+        try
+        {
+            await _net.SendTextAsync(row.Device, form.Message, _closing.Token);
+            SetStatus(VpnTextMessage.SentText(row.Name));
+        }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
+                                       or HttpRequestException or IOException or ArgumentException)
+        {
+            SetStatus("Testo non inviato: " + (ex is ArgumentException ? ex.Message : VpnFileModel.SendError(ex)));
+        }
+        finally
+        {
+            EndBusy();
+        }
+    }
+
+    private async void Wake()
+    {
+        if (Selected is not { } row || !_wake.Enabled)
+            return;
+        BeginBusy($"Accensione di {row.Name}…");
+        try
+        {
+            SetStatus(await _host.Watcher.WakeAsync(row));
+        }
+        finally
+        {
+            EndBusy();
         }
     }
 

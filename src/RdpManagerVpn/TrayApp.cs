@@ -25,10 +25,13 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private readonly ToolStripMenuItem _toggleItem = new("Connetti");
     private readonly ToolStripMenuItem _autoStartItem = new("Avvia con Windows") { CheckOnClick = false };
     private readonly ToolStripMenuItem _reconnectItem = new("Riconnetti da solo se cade") { CheckOnClick = false };
+    private readonly ToolStripMenuItem _exitItem = new("Uscita da casa (tutto il traffico dal server)") { CheckOnClick = false };
     private readonly ToolStripMenuItem _updateItem = new("Cerca aggiornamenti");
     private readonly ToolStripMenuItem _planciaItem = new("Apri plancia");
     private readonly NetworkBackend _net;
     private readonly IncomingFilesCoordinator _incoming;
+    private readonly NetworkWatcher _watcher;
+    private readonly System.Windows.Forms.Timer _watchTimer = new() { Interval = (int)NetworkWatcher.Interval.TotalMilliseconds };
     private readonly System.Windows.Forms.Timer _filesTimer = new() { Interval = VpnDashboardModel.RefreshSeconds * 1000 };
     private readonly Control _invoker = new();
     private readonly EventWaitHandle _planciaSignal = PlanciaSignal.Create();
@@ -62,7 +65,19 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             (file, _) => { _lastSaved = null; return Task.FromResult(IncomingFilePrompt.Ask(file)); },
             async (file, folder, ct) => _lastSaved = await _net.AcceptAsync(file, folder, ct),
             (file, ct) => _net.RejectAsync(file, ct),
-            text => ShowBalloon(text, _lastSaved is { } saved ? () => OpenFolderOf(saved) : null, ToolTipIcon.Info));
+            text => ShowBalloon(text, _lastSaved is { } saved ? () => OpenFolderOf(saved) : null, ToolTipIcon.Info),
+            async (file, ct) =>
+            {
+                var content = await _net.ReceiveTextAsync(file, ct);
+                using var form = new TextMessageForm(VpnTextMessage.Title(file), content);
+                form.ShowDialog();
+            });
+        _watcher = new NetworkWatcher(_net, ClientPaths.Names(programData), ClientConfigApplier.DefaultWorkFolder());
+        _watcher.PresenceChanged += changes =>
+        {
+            var (title, text) = PresenceWatcher.Balloon(changes);
+            ShowBalloon(text, ShowPlancia, ToolTipIcon.Info, title);
+        };
         _programData = programData;
         _exePath = exePath;
         _autoStart = new AutoStartManager(new RegistryRunStore(), exePath);
@@ -78,12 +93,13 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _planciaItem.Font = new Font(menu.Font, FontStyle.Bold);
         _planciaItem.Click += (_, _) => ShowPlancia();
         menu.Items.AddRange([_planciaItem, new ToolStripSeparator(), _statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
-            _autoStartItem, _reconnectItem, new ToolStripSeparator(), _updateItem, new ToolStripSeparator(),
+            _autoStartItem, _reconnectItem, _exitItem, new ToolStripSeparator(), _updateItem, new ToolStripSeparator(),
             new ToolStripMenuItem("Esci", null, (_, _) => ExitApp())]);
         _updateItem.Click += (_, _) => OnUpdateItem();
         _toggleItem.Click += (_, _) => ToggleConnection();
         _autoStartItem.Click += (_, _) => SetAutoStart(!_settings.AvviaConWindows);
         _reconnectItem.Click += (_, _) => SetReconnect(!_settings.RiconnettiDaSolo);
+        _exitItem.Click += (_, _) => SetExit(!_settings.UscitaDaCasa);
         _icon.ContextMenuStrip = menu;
         _icon.Visible = true;
         _icon.DoubleClick += (_, _) => ShowPlancia();
@@ -95,6 +111,10 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         // file in arrivo dagli altri PC dell'account: ogni 30 secondi (anche a plancia chiusa)
         _filesTimer.Tick += async (_, _) => { _net.Reload(); await _incoming.CheckAsync(); };
         _filesTimer.Start();
+        // occhiata alla rete ogni minuto: avvisi dei PC seguiti, nomi .vpn, come accendere i PC spenti
+        _watchTimer.Tick += async (_, _) => await _watcher.TickAsync();
+        _watchTimer.Start();
+        _invoker.BeginInvoke(async () => await _watcher.TickAsync());
         // un secondo avvio del programma (menu Start, RdpManager) chiede di aprire la plancia
         _planciaWait = ThreadPool.RegisterWaitForSingleObject(_planciaSignal,
             (_, _) => { if (!_invoker.IsDisposed) _invoker.BeginInvoke(ShowPlancia); }, null, Timeout.Infinite, executeOnlyOnce: false);
@@ -159,6 +179,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _settings = ClientSettings.Load(ClientPaths.Settings(_programData)); // riletto: lo può cambiare anche altro
         _autoStartItem.Checked = _settings.AvviaConWindows;
         _reconnectItem.Checked = _settings.RiconnettiDaSolo;
+        _exitItem.Checked = _settings.UscitaDaCasa;
 
         bool installed = ServiceInstalled;
         var state = installed ? _control.Query(ClientPaths.ServiceName) : TunnelState.Spento;
@@ -185,6 +206,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             _myAddress = profile.IpAddress;
         _serverGuess = SignInForm.GuessServer(profile.Config?.Endpoint);
 
+        _exitItem.Text = PlanciaText.ExitMenuText(ExitState);
         _statusItem.Text = "Stato: " + text;
         _ipItem.Text = "Indirizzo IP: " + ClientStatusText.Address(state == TunnelState.Acceso ? _myAddress : "");
         bool on = state is TunnelState.Acceso or TunnelState.InAvvio;
@@ -216,6 +238,20 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     public ReleaseInfo? AvailableUpdate => _available;
     public bool UpdateInProgress => _updating;
     public string ServerGuess => _serverGuess;
+    public NetworkWatcher Watcher => _watcher;
+    public bool ExitWanted => _settings.UscitaDaCasa;
+
+    /// <summary>Com'è l'uscita da casa: dal file di stato del servizio se la VPN è accesa.</summary>
+    public VpnExitState ExitState =>
+        !_settings.UscitaDaCasa ? VpnExitState.Spenta
+        : _lastState == TunnelState.Acceso && _lastDetails is { } d && d.Exit != VpnExitState.Spenta ? d.Exit
+        : VpnExitState.InVerifica;
+
+    public void SetExit(bool on)
+    {
+        if (Save(_settings with { UscitaDaCasa = on }))
+            Refresh();
+    }
 
     void IPlanciaHost.ToggleConnection() => ToggleConnection();
 
@@ -248,10 +284,10 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _plancia.Activate();
     }
 
-    private void ShowBalloon(string text, Action? onClick, ToolTipIcon icon)
+    private void ShowBalloon(string text, Action? onClick, ToolTipIcon icon, string title = "marshmelloVPN")
     {
         _balloonAction = onClick;
-        _icon.ShowBalloonTip(15000, "marshmelloVPN", text, icon);
+        _icon.ShowBalloonTip(15000, title, text, icon);
     }
 
     private static void OpenFolderOf(string path)
@@ -448,6 +484,8 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _planciaSignal.Dispose();
         _filesTimer.Stop();
         _filesTimer.Dispose();
+        _watchTimer.Stop();
+        _watchTimer.Dispose();
         _invoker.Dispose();
         _timer.Stop();
         _updateTimer.Stop();

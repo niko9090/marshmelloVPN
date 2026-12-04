@@ -34,11 +34,8 @@ public sealed class VpnTunnelRunner(INtDriver driver, Func<string, IPAddress>? r
             adapter.SetConfiguration(block);
             WireGuardConfig.TryParseCidr(config.Address, out var ip, out var prefix);
             adapter.AddAddress(IPAddress.Parse(ip), prefix);
-            foreach (var a in config.AllowedIPs.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-            {
-                WireGuardConfig.TryParseCidr(a, out var net, out var len);
-                adapter.AddRoute(IPAddress.Parse(net), len);
-            }
+            foreach (var (net, len) in VpnExit.Routes(config.AllowedIPs)) // 0.0.0.0/0 («uscita da casa») = due metà /1
+                adapter.AddRoute(net, len);
             adapter.Up();
         }
         catch

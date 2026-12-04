@@ -48,7 +48,15 @@ public sealed class ClientServiceInstaller(ICommandRunner sc)
         // senza, un errore nel ciclo lasciava la VPN spenta fino al riavvio del PC.
         Require(sc.Run("sc.exe", "failureflag", name, "1"), "failureflag");
         Require(sc.Run("sc.exe", "sdset", name, Sddl), "sdset");
+        // Gli altri PC della VPN chiedono al servizio «chi sei» e «accendi quel PC» (UDP, solo sull'indirizzo VPN): regola del
+        // firewall per il programma. Se netsh non riesce la VPN funziona lo stesso (solo l'accensione da lontano no).
+        sc.Run("netsh.exe", "advfirewall", "firewall", "delete", "rule", "name=" + FirewallRuleName);
+        sc.Run("netsh.exe", "advfirewall", "firewall", "add", "rule", "name=" + FirewallRuleName, "dir=in", "action=allow",
+            "program=" + exePath, "protocol=UDP", "localport=" + MarshmelloVpn.Core.PeerProtocol.Port, "profile=any", "enable=yes");
     }
+
+    /// <summary>Nome della regola del firewall per i messaggi fra i PC della VPN (senza spazi: netsh li vuole così).</summary>
+    public const string FirewallRuleName = "marshmelloVPN-PC-della-rete";
 
     /// <summary>Ferma e cancella il servizio; se non c'è non fa nulla.</summary>
     public void Uninstall()
@@ -58,6 +66,7 @@ public sealed class ClientServiceInstaller(ICommandRunner sc)
             return;
         sc.Run("sc.exe", "stop", name); // se è già fermo dà un errore innocuo
         Require(sc.Run("sc.exe", "delete", name), "delete");
+        sc.Run("netsh.exe", "advfirewall", "firewall", "delete", "rule", "name=" + FirewallRuleName);
     }
 
     private static void Require(int code, string verb)
