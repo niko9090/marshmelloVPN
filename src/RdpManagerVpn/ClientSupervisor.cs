@@ -50,6 +50,11 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     /// <summary>Con l'uscita accesa il server deve rispondere entro questo tempo; se no si riaccende senza e si riprova più tardi.</summary>
     public static readonly TimeSpan ExitHandshakeTimeout = TimeSpan.FromSeconds(45);
     public static readonly TimeSpan ExitPause = TimeSpan.FromMinutes(5);
+    /// <summary>
+    /// Il PC è passato da dentro a fuori la rete del server (o viceversa) da almeno questo tempo: si cambia endpoint subito,
+    /// senza aspettare i 5 minuti senza handshake. Un Wi-Fi che cade e torna in pochi secondi non riaccende niente.
+    /// </summary>
+    public static readonly TimeSpan NetworkChangeDelay = TimeSpan.FromSeconds(6);
 
     private readonly Func<CancellationToken, Task<bool>> _internetCheck = internetCheck
         ?? (ct => VpnExit.InternetRespondsAsync(TimeSpan.FromSeconds(4), ct));
@@ -64,6 +69,9 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private bool? _useLan;      // endpoint in uso (null = ancora da scegliere): ricordato finché il servizio gira
     private bool _lanKnown;     // l'endpoint in uso ha già dato un handshake
     private bool _hasAlternative;
+    private string _lanEndpoint = "";
+    private bool _lanSeen;              // il PC era nella rete del server quando si è acceso il tunnel
+    private DateTime? _networkMovedSinceUtc;
     private DateTime _nextAttemptUtc = DateTime.MinValue;
 
     public VpnStatus? LastStatus { get; private set; }
@@ -81,6 +89,24 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         : VpnExitState.InVerifica;
 
     private bool WantsExit(ClientSettings settings) => settings.UscitaDaCasa && !_exitUnavailable && now() >= _exitPausedUntilUtc;
+
+    /// <summary>
+    /// Vero se il PC è passato da dentro a fuori la rete del server (o viceversa) da almeno <see cref="NetworkChangeDelay"/>.
+    /// Senza indirizzi IPv4 (Wi-Fi giù) si aspetta che la rete torni. Il confronto è con la rete vista all'accensione, non con
+    /// l'endpoint in uso: se l'endpoint è cambiato perché il server non rispondeva (un'altra rete 192.168.1.x) non si rimbalza.
+    /// </summary>
+    private bool NetworkMoved(DateTime t)
+    {
+        var local = (localAddresses ?? VpnEndpointChoice.LocalAddresses)();
+        bool connected = local.Any(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a));
+        if (!connected || VpnEndpointChoice.OnServerLan(_lanEndpoint, local) == _lanSeen)
+        {
+            _networkMovedSinceUtc = null;
+            return false;
+        }
+        _networkMovedSinceUtc ??= t;
+        return t - _networkMovedSinceUtc.Value >= NetworkChangeDelay;
+    }
 
     /// <summary>Un passo. Restituisce false se il servizio deve arrendersi (errore e riconnessione disattivata).</summary>
     public bool Tick()
@@ -107,7 +133,10 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             {
                 var cfg = profile.Config!;
                 _hasAlternative = cfg.LanEndpoint.Length > 0;
-                _useLan ??= _hasAlternative && VpnEndpointChoice.OnServerLan(cfg.LanEndpoint, (localAddresses ?? VpnEndpointChoice.LocalAddresses)());
+                _lanEndpoint = cfg.LanEndpoint;
+                _lanSeen = _hasAlternative && VpnEndpointChoice.OnServerLan(cfg.LanEndpoint, (localAddresses ?? VpnEndpointChoice.LocalAddresses)());
+                _networkMovedSinceUtc = null;
+                _useLan ??= _lanSeen;
                 bool exit = WantsExit(settings);
                 runner.Start(VpnExit.Apply(VpnEndpointChoice.Apply(cfg, _useLan.Value), exit), ClientPaths.AdapterName);
                 _startedUtc = t;
@@ -139,6 +168,17 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             return true;
         }
         LastStatus = runner.ReadStatus() is { } read ? read with { StartedUtc = _startedUtc } : null;
+        if (_hasAlternative && settings.RiconnettiDaSolo && NetworkMoved(t))
+        {
+            // portatile uscito di casa o rientrato (anche dopo la sospensione): l'endpoint giusto è l'altro
+            log($"La rete è cambiata ({(_lanSeen ? "fuori" : "dentro")} la rete del server): riaccendo il tunnel con l'endpoint {(_lanSeen ? "pubblico" : "LAN")}.");
+            _useLan = null;
+            _lanKnown = false;
+            runner.Stop();
+            LastStatus = null;
+            _nextAttemptUtc = t;
+            return true;
+        }
         if (_exitApplied && !_exitVerified && LastStatus?.LastHandshakeUtc is not null && CheckExit(t))
             return true;
         if (_exitApplied && !_exitVerified && LastStatus?.LastHandshakeUtc is null && t - _startedUtc > ExitHandshakeTimeout)

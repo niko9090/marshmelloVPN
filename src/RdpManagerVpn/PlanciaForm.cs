@@ -101,7 +101,7 @@ internal sealed class PlanciaForm : Form
         _host = host;
         _net = net;
         Text = "marshmelloVPN";
-        Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice);
+        Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice, brand: true);
         Font = new Font("Segoe UI", 10f);
         AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = Page;

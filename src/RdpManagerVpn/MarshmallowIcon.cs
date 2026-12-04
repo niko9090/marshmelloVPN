@@ -17,13 +17,26 @@ public enum MarshmallowMood
 }
 
 /// <summary>
-/// L'icona di marshmelloVPN, disegnata dal codice a qualsiasi dimensione: un marshmallow (cilindro morbido bianco-rosa)
-/// con la faccia che cambia secondo lo stato. La stessa figura, felice, è l'icona del programma (app.ico, creata da
-/// <see cref="WriteIco"/>).
+/// L'icona di marshmelloVPN, disegnata dal codice a qualsiasi dimensione: un marshmallow (cilindro morbido) con la faccia
+/// che cambia secondo lo stato e il colore da semaforo: verde quando va tutto bene, giallo mentre si collega, rosso quando
+/// c'è un problema, grigio quando è spenta. Il marshmallow rosa (<c>brand</c>) è l'icona del programma e delle finestre
+/// (app.ico, creata da <see cref="WriteIco"/>).
 /// </summary>
 public static class MarshmallowIcon
 {
-    private static readonly Color Outline = Color.FromArgb(196, 120, 146);
+    private readonly record struct Palette(Color Top, Color Bottom, Color Outline);
+
+    private static readonly Palette Brand = new(Color.FromArgb(255, 252, 253), Color.FromArgb(255, 214, 226), Color.FromArgb(196, 120, 146));
+
+    // Colori pieni abbastanza da riconoscersi a 16 pixel nell'area di notifica, con la faccia sempre leggibile.
+    private static Palette PaletteFor(MarshmallowMood mood, bool brand) => brand ? Brand : mood switch
+    {
+        MarshmallowMood.Felice => new(Color.FromArgb(222, 248, 226), Color.FromArgb(96, 200, 120), Color.FromArgb(38, 130, 66)),
+        MarshmallowMood.InAttesa => new(Color.FromArgb(255, 249, 222), Color.FromArgb(250, 208, 92), Color.FromArgb(196, 142, 24)),
+        MarshmallowMood.Triste => new(Color.FromArgb(255, 232, 230), Color.FromArgb(236, 112, 106), Color.FromArgb(176, 48, 48)),
+        _ => new(Color.FromArgb(246, 246, 246), Color.FromArgb(204, 204, 204), Color.FromArgb(136, 136, 136)),
+    };
+
     private static readonly Color Ink = Color.FromArgb(70, 44, 54);
     private static readonly Color Blush = Color.FromArgb(150, 255, 128, 160);
 
@@ -36,20 +49,21 @@ public static class MarshmallowIcon
         _ => MarshmallowMood.Triste, // server che non risponde, errore del servizio, servizio non installato
     };
 
-    public static Bitmap Render(int size, MarshmallowMood mood)
+    /// <param name="brand">Il marshmallow rosa del programma (finestre, installer) invece del colore dello stato.</param>
+    public static Bitmap Render(int size, MarshmallowMood mood, bool brand = false)
     {
         var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.Clear(Color.Transparent);
-        Draw(g, size, mood);
+        Draw(g, size, mood, brand);
         return bmp;
     }
 
-    public static Icon CreateIcon(int size, MarshmallowMood mood)
+    public static Icon CreateIcon(int size, MarshmallowMood mood, bool brand = false)
     {
-        using var bmp = Render(size, mood);
+        using var bmp = Render(size, mood, brand);
         var handle = bmp.GetHicon();
         try
         {
@@ -62,21 +76,16 @@ public static class MarshmallowIcon
         }
     }
 
-    public static void Draw(Graphics g, float s, MarshmallowMood mood)
+    public static void Draw(Graphics g, float s, MarshmallowMood mood, bool brand = false)
     {
+        var palette = PaletteFor(mood, brand);
         float stroke = Math.Max(1f, s / 22f);
         // corpo: cilindro morbido, un po' più largo che alto, con la base appoggiata in basso
         var body = new RectangleF(s * 0.10f, s * 0.14f, s * 0.80f, s * 0.76f);
         float radius = s * 0.26f;
-        var (top, bottom) = mood switch
-        {
-            MarshmallowMood.Triste => (Color.FromArgb(244, 246, 252), Color.FromArgb(206, 214, 232)),
-            MarshmallowMood.Addormentato => (Color.FromArgb(250, 248, 249), Color.FromArgb(222, 216, 220)),
-            _ => (Color.FromArgb(255, 252, 253), Color.FromArgb(255, 214, 226)),
-        };
         using (var path = RoundedRect(body, radius))
-        using (var fill = new LinearGradientBrush(body, top, bottom, LinearGradientMode.Vertical))
-        using (var pen = new Pen(Outline, stroke))
+        using (var fill = new LinearGradientBrush(body, palette.Top, palette.Bottom, LinearGradientMode.Vertical))
+        using (var pen = new Pen(palette.Outline, stroke))
         {
             g.FillPath(fill, path);
             g.DrawPath(pen, path);
@@ -86,7 +95,7 @@ public static class MarshmallowIcon
         {
             var lid = new RectangleF(body.X + stroke, body.Y + stroke * 0.6f, body.Width - stroke * 2, s * 0.20f);
             using var lidFill = new SolidBrush(Color.FromArgb(130, 255, 255, 255));
-            using var lidPen = new Pen(Color.FromArgb(110, Outline), Math.Max(1f, stroke * 0.7f));
+            using var lidPen = new Pen(Color.FromArgb(110, palette.Outline), Math.Max(1f, stroke * 0.7f));
             g.FillEllipse(lidFill, lid);
             g.DrawArc(lidPen, lid, 10, 160);
         }
@@ -177,7 +186,7 @@ public static class MarshmallowIcon
     {
         var images = sizes.Select(size =>
         {
-            using var bmp = Render(size, mood);
+            using var bmp = Render(size, mood, brand: true);
             using var ms = new MemoryStream();
             bmp.Save(ms, ImageFormat.Png);
             return (size, data: ms.ToArray());

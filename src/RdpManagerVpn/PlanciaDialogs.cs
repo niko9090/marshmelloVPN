@@ -103,7 +103,7 @@ internal sealed class TextMessageForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(560, 380);
         MinimumSize = new Size(400, 260);
-        Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice);
+        Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice, brand: true);
         ShowInTaskbar = true;
         TopMost = true;
         _text.Text = text.ReplaceLineEndings("\r\n");
@@ -149,7 +149,7 @@ internal sealed class SendTextForm : Form
         StartPosition = FormStartPosition.CenterParent;
         Size = new Size(560, 380);
         MinimumSize = new Size(400, 260);
-        Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice);
+        Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice, brand: true);
         ShowInTaskbar = false;
         _text.Text = initial ?? "";
         var cancel = new Button { Text = "Annulla", AutoSize = true, Padding = new Padding(10, 4, 10, 4), DialogResult = DialogResult.Cancel };
@@ -236,7 +236,7 @@ internal sealed class SignInForm : Form
         StartPosition = FormStartPosition.CenterParent;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice);
+        Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice, brand: true);
         _server.Text = server;
         _user.Text = user;
 
