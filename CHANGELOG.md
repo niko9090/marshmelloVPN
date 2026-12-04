@@ -1,5 +1,16 @@
 # Novità di marshmelloVPN
 
+## 2.0.2
+
+**VPN che si spegneva da sola: sistemato**
+- Il servizio riscrive ogni 2 secondi il file di stato (`%ProgramData%\RdpManagerVPN\stato.txt`), che leggono l'icona e
+  RdpManager. Se uno dei due lo stava leggendo proprio in quell'istante, Windows rifiutava la sostituzione del file con
+  «Accesso negato»: il servizio si fermava e la VPN restava spenta fino al riavvio del PC (con RdpManager aperto capitava più
+  spesso). Ora il servizio riprova e, se serve, aspetta il giro dopo, senza fermarsi mai.
+- Se il servizio dovesse comunque fermarsi per un errore, Windows ora lo riavvia da solo dopo 5 secondi. Prima il riavvio
+  automatico scattava solo se il programma andava in crash, non quando si fermava segnalando l'errore.
+- L'installazione fatta a mano lascia un registro nella cartella temporanea (%TEMP%, «Setup Log … .txt»): se va in errore si vede dove e perché.
+
 ## 2.0.1
 
 **Aggiornamento bloccato nella cartella temporanea («Errore 5: Accesso negato»): sistemato**

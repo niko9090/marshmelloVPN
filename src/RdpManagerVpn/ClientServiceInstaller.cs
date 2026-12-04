@@ -44,6 +44,9 @@ public sealed class ClientServiceInstaller(ICommandRunner sc)
             "DisplayName=", "marshmelloVPN", "depend=", "Nsi/TcpIp"), verb);
         Require(sc.Run("sc.exe", "description", name, "Tunnel VPN WireGuard di marshmelloVPN"), "description");
         Require(sc.Run("sc.exe", "failure", name, "reset=", "86400", "actions=", "restart/5000/restart/30000/restart/60000"), "failure");
+        // Il riavvio scatta anche quando il servizio si ferma da sé con un errore (codice di uscita), non solo se il processo cade:
+        // senza, un errore nel ciclo lasciava la VPN spenta fino al riavvio del PC.
+        Require(sc.Run("sc.exe", "failureflag", name, "1"), "failureflag");
         Require(sc.Run("sc.exe", "sdset", name, Sddl), "sdset");
     }
 
