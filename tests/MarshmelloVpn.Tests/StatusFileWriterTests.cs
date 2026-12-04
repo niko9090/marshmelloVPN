@@ -47,9 +47,10 @@ public sealed class StatusFileWriterTests : IDisposable
     {
         File.WriteAllText(StatusPath, "vecchio");
         var reader = new FileStream(StatusPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var release = Task.Run(async () => { await Task.Delay(60); reader.Dispose(); });
-        Assert.True(StatusFileWriter.TryWrite(StatusPath, "nuovo", attempts: 50, TimeSpan.FromMilliseconds(10)));
-        release.Wait();
+        var retries = new List<int>();
+        // Il primo tentativo trova il file aperto; prima del secondo il lettore lo chiude (come una lettura di pochi ms).
+        Assert.True(StatusFileWriter.TryWrite(StatusPath, "nuovo", attempts: 3, waitBeforeRetry: failed => { retries.Add(failed); reader.Dispose(); }));
+        Assert.Equal([1], retries);
         Assert.Equal("nuovo", File.ReadAllText(StatusPath));
     }
 

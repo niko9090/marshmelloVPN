@@ -15,6 +15,13 @@ public static class StatusFileWriter
 
     /// <summary>Vero se il file contiene ora <paramref name="text"/>; falso se questa volta non si è potuto scrivere.</summary>
     public static bool TryWrite(string path, string text, int attempts = DefaultAttempts, TimeSpan? delay = null)
+        => TryWrite(path, text, attempts, _ => Thread.Sleep(delay ?? DefaultDelay));
+
+    /// <summary>
+    /// Come sopra; <paramref name="waitBeforeRetry"/> si chiama prima di ogni nuovo tentativo con il numero di quello
+    /// fallito (le prove la usano per chiudere il lettore proprio lì, senza dipendere dai tempi).
+    /// </summary>
+    public static bool TryWrite(string path, string text, int attempts, Action<int> waitBeforeRetry)
     {
         var tmp = path + ".tmp";
         try
@@ -36,7 +43,7 @@ public static class StatusFileWriter
             {
                 if (i >= attempts)
                     return false;
-                Thread.Sleep(delay ?? DefaultDelay);
+                waitBeforeRetry(i);
             }
         }
     }
