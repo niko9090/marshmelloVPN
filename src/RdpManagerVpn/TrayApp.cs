@@ -37,7 +37,7 @@ internal sealed class TrayApp : ApplicationContext
         _programData = programData;
         _exePath = exePath;
         _autoStart = new AutoStartManager(new RegistryRunStore(), exePath);
-        _updater = new SelfUpdater(_http, AppInfo.Version, UpdateDownloader.DefaultFolder, new ElevatedInstallerLauncher());
+        _updater = new SelfUpdater(_http, AppInfo.Version, UpdateDownloader.DefaultFolder, new ElevatedInstallerLauncher(exePath));
         _settings = ClientSettings.Load(ClientPaths.Settings(programData));
 
         // la voce di avvio automatico segue sempre le impostazioni (e si corregge se il programma è stato spostato)

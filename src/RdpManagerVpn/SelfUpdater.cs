@@ -11,14 +11,22 @@ public interface IInstallerLauncher
     bool Launch(string path, string arguments);
 }
 
-public sealed class ElevatedInstallerLauncher : IInstallerLauncher
+/// <summary>
+/// Con UAC avvia questo programma in modalità <see cref="ElevatedInstaller"/>, che dà all'installer una cartella temporanea
+/// accanto a sé: da %TEMP% su alcuni PC non si può eseguire («Errore 5: Accesso negato») e con «runas» sull'installer le
+/// variabili TMP e TEMP non si potrebbero cambiare.
+/// </summary>
+public sealed class ElevatedInstallerLauncher(string selfExe) : IInstallerLauncher
 {
+    /// <summary>Quanto si aspetta che la modalità elevata dica se l'installer è partito.</summary>
+    public static readonly TimeSpan StartTimeout = TimeSpan.FromMinutes(2);
+
     public bool Launch(string path, string arguments)
     {
         try
         {
-            using var p = Process.Start(new ProcessStartInfo(path, arguments) { UseShellExecute = true, Verb = "runas" });
-            return p is not null;
+            using var p = Process.Start(ElevatedInstaller.ElevatedStartInfo(selfExe, path, arguments));
+            return p is not null && p.WaitForExit(StartTimeout) && p.ExitCode == 0;
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) // UAC rifiutato
         {
