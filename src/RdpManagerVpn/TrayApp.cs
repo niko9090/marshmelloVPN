@@ -1,13 +1,18 @@
 using System.Diagnostics;
-using System.Drawing.Drawing2D;
 using System.ComponentModel;
 using MarshmelloVpn.Core;
 using MarshmelloVpn.Tunnel;
 
 namespace RdpManagerVpn;
 
-/// <summary>L'icona nell'area di notifica con il menu: stato, IP, Connetti/Disconnetti, due impostazioni, aggiornamenti, Esci.</summary>
-internal sealed class TrayApp : ApplicationContext
+/// <summary>Come parte l'icona: dall'utente (si apre la plancia), all'accesso a Windows (niente finestre), dopo un aggiornamento silenzioso.</summary>
+internal enum TrayStart { OpenPlancia, Silent, AfterUpdate }
+
+/// <summary>
+/// L'icona nell'area di notifica: un marshmallow felice (VPN collegata), triste (problemi), addormentato (spenta) o in attesa.
+/// Menu: plancia, stato, IP, Connetti/Disconnetti, impostazioni, aggiornamenti, Esci. Controlla anche i file in arrivo.
+/// </summary>
+internal sealed class TrayApp : ApplicationContext, IPlanciaHost
 {
     private readonly string _programData;
     private readonly string _exePath;
@@ -21,6 +26,21 @@ internal sealed class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _autoStartItem = new("Avvia con Windows") { CheckOnClick = false };
     private readonly ToolStripMenuItem _reconnectItem = new("Riconnetti da solo se cade") { CheckOnClick = false };
     private readonly ToolStripMenuItem _updateItem = new("Cerca aggiornamenti");
+    private readonly ToolStripMenuItem _planciaItem = new("Apri plancia");
+    private readonly NetworkBackend _net;
+    private readonly IncomingFilesCoordinator _incoming;
+    private readonly System.Windows.Forms.Timer _filesTimer = new() { Interval = VpnDashboardModel.RefreshSeconds * 1000 };
+    private readonly Control _invoker = new();
+    private readonly EventWaitHandle _planciaSignal = PlanciaSignal.Create();
+    private readonly RegisteredWaitHandle _planciaWait;
+    private PlanciaForm? _plancia;
+    private Action? _balloonAction;
+    private string? _lastSaved;
+    private TunnelState _lastState = TunnelState.Spento;
+    private VpnStatus? _lastDetails;
+    private string _lastText = "Non connesso";
+    private string _myAddress = "";
+    private string _serverGuess = "";
     private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 60_000 };
     private readonly HttpClient _http = new();
     private readonly SelfUpdater _updater;
@@ -32,8 +52,17 @@ internal sealed class TrayApp : ApplicationContext
     private Icon? _currentIcon;
     private string _lastStateKey = "";
 
-    public TrayApp(string programData, string exePath)
+    public TrayApp(string programData, string exePath, TrayStart start = TrayStart.OpenPlancia)
     {
+        _invoker.CreateControl(); // per tornare sul thread dell'interfaccia dal segnale «apri la plancia»
+        _net = new NetworkBackend(() => _myAddress);
+        _incoming = new IncomingFilesCoordinator(
+            () => _net.Account.SignedIn && !_net.RdpManagerHandlesIncomingFiles(),
+            ct => _net.ListIncomingAsync(ct),
+            (file, _) => { _lastSaved = null; return Task.FromResult(IncomingFilePrompt.Ask(file)); },
+            async (file, folder, ct) => _lastSaved = await _net.AcceptAsync(file, folder, ct),
+            (file, ct) => _net.RejectAsync(file, ct),
+            text => ShowBalloon(text, _lastSaved is { } saved ? () => OpenFolderOf(saved) : null, ToolTipIcon.Info));
         _programData = programData;
         _exePath = exePath;
         _autoStart = new AutoStartManager(new RegistryRunStore(), exePath);
@@ -46,7 +75,9 @@ internal sealed class TrayApp : ApplicationContext
         var menu = new ContextMenuStrip();
         var loadConfigItem = new ToolStripMenuItem("Carica file di configurazione…");
         loadConfigItem.Click += (_, _) => LoadConfigFile();
-        menu.Items.AddRange([_statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
+        _planciaItem.Font = new Font(menu.Font, FontStyle.Bold);
+        _planciaItem.Click += (_, _) => ShowPlancia();
+        menu.Items.AddRange([_planciaItem, new ToolStripSeparator(), _statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
             _autoStartItem, _reconnectItem, new ToolStripSeparator(), _updateItem, new ToolStripSeparator(),
             new ToolStripMenuItem("Esci", null, (_, _) => ExitApp())]);
         _updateItem.Click += (_, _) => OnUpdateItem();
@@ -55,11 +86,18 @@ internal sealed class TrayApp : ApplicationContext
         _reconnectItem.Click += (_, _) => SetReconnect(!_settings.RiconnettiDaSolo);
         _icon.ContextMenuStrip = menu;
         _icon.Visible = true;
-        _icon.DoubleClick += (_, _) => ToggleConnection();
+        _icon.DoubleClick += (_, _) => ShowPlancia();
         _timer.Tick += (_, _) => Refresh();
         _timer.Start();
         // aggiornamenti: un controllo poco dopo l'avvio, poi ogni 12 ore (il timer guarda ogni minuto se è ora)
-        _icon.BalloonTipClicked += (_, _) => { if (_available is not null) InstallUpdate(_available); };
+        _icon.BalloonTipClicked += (_, _) => { var action = _balloonAction; _balloonAction = null; action?.Invoke(); };
+        _icon.BalloonTipClosed += (_, _) => _balloonAction = null;
+        // file in arrivo dagli altri PC dell'account: ogni 30 secondi (anche a plancia chiusa)
+        _filesTimer.Tick += async (_, _) => { _net.Reload(); await _incoming.CheckAsync(); };
+        _filesTimer.Start();
+        // un secondo avvio del programma (menu Start, RdpManager) chiede di aprire la plancia
+        _planciaWait = ThreadPool.RegisterWaitForSingleObject(_planciaSignal,
+            (_, _) => { if (!_invoker.IsDisposed) _invoker.BeginInvoke(ShowPlancia); }, null, Timeout.Infinite, executeOnlyOnce: false);
         _updateTimer.Tick += (_, _) => { if (SelfUpdater.IsDue(_lastUpdateCheckUtc, DateTime.UtcNow)) CheckForUpdates(manual: false); };
         _updateTimer.Start();
 
@@ -67,6 +105,12 @@ internal sealed class TrayApp : ApplicationContext
         if (_settings.AvviaConWindows && _control.Exists(ClientPaths.ServiceName) && _control.Query(ClientPaths.ServiceName) == TunnelState.Spento)
             TryStart();
         Refresh();
+
+        // aperta dall'utente: subito la plancia (appena parte il ciclo dei messaggi); dopo un aggiornamento silenzioso solo un fumetto
+        if (start == TrayStart.OpenPlancia)
+            _invoker.BeginInvoke(ShowPlancia);
+        else if (start == TrayStart.AfterUpdate)
+            ShowBalloon($"marshmelloVPN è aggiornata alla versione {AppInfo.VersionText}: fai clic qui per aprire la plancia.", ShowPlancia, ToolTipIcon.Info);
 
         // primo avvio, nessun profilo su questo PC: si chiede il file di configurazione (una volta sola per avvio dell'icona)
         if (ClientProfile.Load(ClientPaths.ProfileCandidates(Path.GetDirectoryName(exePath)!, programData)) is { Config: null, Path: null })
@@ -131,9 +175,18 @@ internal sealed class TrayApp : ApplicationContext
         }
         var text = ClientStatusText.Describe(state, details, DateTime.UtcNow, installed);
         var profile = ClientProfile.Load(ClientPaths.ProfileCandidates(Path.GetDirectoryName(_exePath)!, _programData));
+        _lastState = state;
+        _lastDetails = details;
+        _lastText = text;
+        // il profilo (vpn.conf) è leggibile solo dagli amministratori: l'indirizzo si prende dalla scheda di rete della VPN
+        if (AdapterAddress.Find(ClientPaths.AdapterName) is { } adapterIp)
+            _myAddress = adapterIp;
+        else if (profile.IpAddress.Length > 0)
+            _myAddress = profile.IpAddress;
+        _serverGuess = SignInForm.GuessServer(profile.Config?.Endpoint);
 
         _statusItem.Text = "Stato: " + text;
-        _ipItem.Text = "Indirizzo IP: " + ClientStatusText.Address(state == TunnelState.Acceso ? profile.IpAddress : "");
+        _ipItem.Text = "Indirizzo IP: " + ClientStatusText.Address(state == TunnelState.Acceso ? _myAddress : "");
         bool on = state is TunnelState.Acceso or TunnelState.InAvvio;
         _toggleItem.Text = on ? "Disconnetti" : "Connetti";
         _toggleItem.Enabled = state is not (TunnelState.InArresto);
@@ -144,15 +197,71 @@ internal sealed class TrayApp : ApplicationContext
         {
             _lastStateKey = key;
             var old = _currentIcon;
-            _currentIcon = MakeIcon(text switch
-            {
-                "Connesso" => Color.FromArgb(46, 160, 67),
-                "Non connesso" or "Servizio non installato" => Color.Gray,
-                "Errore del servizio" => Color.Firebrick,
-                _ => Color.Orange,
-            });
+            _currentIcon = MarshmallowIcon.CreateIcon(SystemInformation.SmallIconSize.Width, MarshmallowIcon.MoodFor(text));
             _icon.Icon = _currentIcon;
             old?.Dispose();
+        }
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    // ── plancia ──
+
+    public event EventHandler? Changed;
+    public string StatusText => _lastText;
+    public MarshmallowMood Mood => MarshmallowIcon.MoodFor(_lastText);
+    public VpnStatus? Details => _lastDetails;
+    public string MyAddress => _myAddress;
+    public bool IsOn => _lastState is TunnelState.Acceso or TunnelState.InAvvio;
+    public bool CanToggle => _lastState is not TunnelState.InArresto;
+    public ReleaseInfo? AvailableUpdate => _available;
+    public bool UpdateInProgress => _updating;
+    public string ServerGuess => _serverGuess;
+
+    void IPlanciaHost.ToggleConnection() => ToggleConnection();
+
+    void IPlanciaHost.InstallUpdate()
+    {
+        if (_available is { } release)
+            InstallUpdate(release);
+    }
+
+    /// <summary>All'apertura della plancia: se l'ultimo controllo è vecchio (o non c'è stato), si guarda subito.</summary>
+    public void CheckForUpdatesIfStale()
+    {
+        if (_lastUpdateCheckUtc is not { } last || DateTime.UtcNow - last > TimeSpan.FromMinutes(15))
+            CheckForUpdates(manual: false);
+    }
+
+    public void ShowPlancia()
+    {
+        if (_plancia is { IsDisposed: false } open)
+        {
+            if (open.WindowState == FormWindowState.Minimized)
+                open.WindowState = FormWindowState.Normal;
+            open.Show();
+            open.Activate();
+            return;
+        }
+        _plancia = new PlanciaForm(this, _net);
+        _plancia.FormClosed += (_, _) => _plancia = null;
+        _plancia.Show();
+        _plancia.Activate();
+    }
+
+    private void ShowBalloon(string text, Action? onClick, ToolTipIcon icon)
+    {
+        _balloonAction = onClick;
+        _icon.ShowBalloonTip(15000, "marshmelloVPN", text, icon);
+    }
+
+    private static void OpenFolderOf(string path)
+    {
+        try
+        {
+            using var _ = Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+        }
+        catch (Win32Exception)
+        {
         }
     }
 
@@ -267,6 +376,8 @@ internal sealed class TrayApp : ApplicationContext
         try
         {
             var result = await _updater.CheckAsync();
+            if (result is { Status: UpdateCheckStatus.UpToDate })
+                _available = null;
             if (result is { Status: UpdateCheckStatus.NewerAvailable, Release: { } release })
             {
                 _available = release;
@@ -281,7 +392,7 @@ internal sealed class TrayApp : ApplicationContext
                 else if (_notified != release.Version)
                 {
                     _notified = release.Version;
-                    _icon.ShowBalloonTip(15000, "marshmelloVPN", $"È disponibile la versione {release.Version.ToString(3)}: fai clic qui (o «Installa aggiornamento» nel menu) per installarla.", ToolTipIcon.Info);
+                    ShowBalloon($"È disponibile la versione {release.Version.ToString(3)}: fai clic qui per aprire la plancia e installarla.", ShowPlancia, ToolTipIcon.Info);
                 }
             }
             else if (manual)
@@ -295,6 +406,7 @@ internal sealed class TrayApp : ApplicationContext
         finally
         {
             _updating = false;
+            Changed?.Invoke(this, EventArgs.Empty);
         }
         if (install is not null)
             InstallUpdate(install);
@@ -308,6 +420,7 @@ internal sealed class TrayApp : ApplicationContext
         _updating = true;
         _updateItem.Enabled = false;
         _updateItem.Text = "Scaricamento dell'aggiornamento…";
+        Changed?.Invoke(this, EventArgs.Empty);
         try
         {
             var result = await _updater.DownloadAndInstallAsync(release);
@@ -324,11 +437,18 @@ internal sealed class TrayApp : ApplicationContext
             _updating = false;
             _updateItem.Enabled = true;
             _updateItem.Text = _available is { } a ? $"Installa aggiornamento {a.Version.ToString(3)}" : "Cerca aggiornamenti";
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
     private void ExitApp()
     {
+        _plancia?.Close();
+        _planciaWait.Unregister(null);
+        _planciaSignal.Dispose();
+        _filesTimer.Stop();
+        _filesTimer.Dispose();
+        _invoker.Dispose();
         _timer.Stop();
         _updateTimer.Stop();
         _updateTimer.Dispose();
@@ -340,30 +460,4 @@ internal sealed class TrayApp : ApplicationContext
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
 
-    private static Icon MakeIcon(Color color)
-    {
-        using var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using var fill = new SolidBrush(color);
-            g.FillEllipse(fill, 2, 2, 28, 28);
-            using var pen = new Pen(Color.White, 3);
-            g.DrawLine(pen, 9, 17, 14, 22);
-            g.DrawLine(pen, 14, 22, 23, 10);
-        }
-        var handle = bmp.GetHicon();
-        try
-        {
-            using var temp = Icon.FromHandle(handle);
-            return (Icon)temp.Clone();
-        }
-        finally
-        {
-            DestroyIcon(handle);
-        }
-    }
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool DestroyIcon(IntPtr handle);
 }

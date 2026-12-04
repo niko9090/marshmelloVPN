@@ -1,5 +1,32 @@
 # Novità di marshmelloVPN
 
+## 2.1.0
+
+**La plancia: una finestra vera per la VPN e per i PC della rete**
+- Si apre con un doppio clic sull'icona, da «Apri plancia» nel menu, avviando marshmelloVPN dal menu Start o con «Apri
+  marshmelloVPN» in RdpManager.
+- In alto c'è questo PC: se la VPN è collegata, l'indirizzo, l'ultimo contatto col server, i dati ricevuti e inviati e da
+  quanto è accesa, con il pulsante Connetti/Disconnetti.
+- Sotto ci sono **tutti i PC della rete**, in linea o no, con l'indirizzo VPN, l'ultimo contatto e l'account, una ricerca e
+  il riepilogo («5 di 8 PC in linea»). L'elenco si aggiorna da solo ogni 30 secondi.
+- Per ogni PC: **Desktop remoto** (anche con un doppio clic sul PC), **Invia file…** (o trascina i file sul PC
+  nell'elenco), **Cartelle condivise**, **Verifica collegamento** (risponde? il desktop remoto è attivo? in quanti ms?),
+  **Copia indirizzo** e **Copia nome**.
+- **File in arrivo**: quando un altro PC del tuo account ti manda un file, marshmelloVPN chiede se accettarlo (lo salva in
+  Download) o rifiutarlo, anche a plancia chiusa. Se RdpManager è aperto con lo stesso account, la richiesta la fa lui.
+- Usa lo stesso account del server di RdpManager: se su questo PC c'è RdpManager, lo prende da lì (senza modificarlo);
+  altrimenti «Accedi…» nella plancia.
+
+**L'aggiornamento si vede**
+- Quando c'è una versione nuova, la plancia lo dice in alto con il pulsante «Installa adesso»; all'apertura della
+  plancia il controllo si fa subito.
+- Dopo un aggiornamento automatico un fumetto dice la versione nuova (e apre la plancia con un clic).
+
+**L'icona è un marshmallow**
+- Felice quando la VPN funziona, triste quando c'è un problema (server che non risponde, errore del servizio),
+  addormentato quando è spenta, con la bocca a «o» mentre si collega. Anche il programma e l'installer hanno il
+  marshmallow.
+
 ## 2.0.2
 
 **VPN che si spegneva da sola: sistemato**

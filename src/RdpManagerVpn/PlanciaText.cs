@@ -1,0 +1,50 @@
+using MarshmelloVpn.Core;
+using MarshmelloVpn.Tunnel;
+
+namespace RdpManagerVpn;
+
+/// <summary>Le scritte della parte alta della plancia (questo PC), in italiano, senza finestra: si provano da sole.</summary>
+public static class PlanciaText
+{
+    /// <summary>Seconda riga sotto lo stato: cosa sta succedendo e, da collegata, i numeri del tunnel.</summary>
+    public static string Details(string statusText, string address, VpnStatus? status, DateTime nowUtc) => statusText switch
+    {
+        "Connesso" => ConnectedDetails(address, status, nowUtc),
+        "Non connesso" => "La VPN è spenta: premi «Connetti» per accenderla.",
+        "Servizio non installato" => "Il servizio della VPN non è installato su questo PC: premi «Connetti» per installarlo (serve l'amministratore).",
+        "Errore del servizio" => "Il servizio della VPN si è fermato per un errore: premi «Connetti» per riaccenderlo.",
+        "Server non raggiungibile" => "Il server della VPN non risponde da un po'" + LastContact(status, nowUtc) + ": controlla la connessione a Internet.",
+        "Non collegato: il server non risponde" => "Il tunnel è acceso ma il server non ha mai risposto: controlla la connessione a Internet.",
+        "Disconnessione in corso…" => "La VPN si sta spegnendo…",
+        _ => "La VPN si sta collegando al server…",
+    };
+
+    private static string ConnectedDetails(string address, VpnStatus? status, DateTime nowUtc)
+    {
+        var first = $"Indirizzo VPN {(address.Length > 0 ? address : "—")}" + (status?.LastHandshakeUtc is { } hs
+            ? " · ultimo contatto col server " + PlanciaModel.Ago(nowUtc - hs)
+            : "");
+        if (status is null)
+            return first;
+        var second = $"Ricevuti {PlanciaModel.FormatBytes(status.RxBytes)} · inviati {PlanciaModel.FormatBytes(status.TxBytes)}";
+        if (status.StartedUtc is { } started && started <= nowUtc)
+            second += " · accesa da " + PlanciaModel.Duration(nowUtc - started);
+        return first + Environment.NewLine + second;
+    }
+
+    private static string LastContact(VpnStatus? status, DateTime nowUtc) =>
+        status?.LastHandshakeUtc is { } hs ? " (ultimo contatto " + PlanciaModel.Ago(nowUtc - hs) + ")" : "";
+
+    /// <summary>Colore del titolo di stato.</summary>
+    public static Color TitleColor(MarshmallowMood mood) => mood switch
+    {
+        MarshmallowMood.Felice => Color.FromArgb(34, 139, 58),
+        MarshmallowMood.Triste => Color.FromArgb(190, 50, 50),
+        MarshmallowMood.Addormentato => Color.FromArgb(110, 110, 110),
+        _ => Color.FromArgb(205, 120, 0),
+    };
+
+    /// <summary>Riga dell'aggiornamento disponibile, in alto nella plancia.</summary>
+    public static string UpdateBanner(Version available) =>
+        $"È disponibile marshmelloVPN {available.ToString(3)} (questa è la {AppInfo.VersionText}).";
+}

@@ -122,7 +122,9 @@ Filename: "{app}\{#AppExe}"; Parameters: "--importa-rdpmanager"; Check: IsMigrat
 Filename: "{app}\{#AppExe}"; Parameters: "--configura ""{code:ConfigFile}"""; Check: HasConfigFile and not IsMigration; Flags: waituntilterminated; StatusMsg: "Configurazione di marshmelloVPN..."
 ; L'icona parte con l'utente che ha avviato l'installazione (non con l'amministratore dell'UAC); anche in silenzioso (aggiornamento
 ; automatico: l'installer l'aveva chiusa). Mai dentro un'installazione fatta da SYSTEM: partirà all'accesso degli utenti.
-Filename: "{app}\{#AppExe}"; Description: "Avvia {#AppName}"; Check: not IsSystemAccount; Flags: nowait postinstall runasoriginaluser
+; Installazione fatta a mano: si apre la plancia. Aggiornamento silenzioso: l'icona riparte senza finestre e dice la versione nuova.
+Filename: "{app}\{#AppExe}"; Description: "Avvia {#AppName}"; Check: not IsSystemAccount and not WizardSilent; Flags: nowait postinstall runasoriginaluser
+Filename: "{app}\{#AppExe}"; Parameters: "--dopo-aggiornamento"; Check: not IsSystemAccount and WizardSilent; Flags: nowait postinstall runasoriginaluser
 
 [UninstallRun]
 ; Prima il servizio, il profilo in ProgramData e la voce di avvio; poi si chiude l'icona così i file si possono cancellare.

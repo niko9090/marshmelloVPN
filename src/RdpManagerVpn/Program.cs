@@ -13,6 +13,7 @@ internal static class Program
     private const string NoStartArg = "--senza-avvio";
     internal const string ApplyProfileArg = "--applica-profilo";
     internal const string ImportArg = "--importa-rdpmanager";
+    internal const string AfterUpdateArg = "--dopo-aggiornamento";
 
     [STAThread]
     private static int Main(string[] args)
@@ -56,19 +57,27 @@ internal static class Program
             return ConfigCommand.RunAsync(configFile, exePath, programData).GetAwaiter().GetResult();
         }
 
-        using var single = new Mutex(true, @"Local\RdpManagerVPN.Tray", out bool first);
-        if (!first)
-            return 0; // l'icona c'è già
-
         // avvio all'accesso (voce HKLM\...\Run dell'installer, per tutti gli utenti): con «Avvia con Windows» = no l'icona non parte
         bool atLogon = args.Any(a => a.Equals(TrayAutoStart.Argument, StringComparison.OrdinalIgnoreCase));
+        // riaperta dall'installer dopo un aggiornamento silenzioso: niente finestra, solo un fumetto
+        bool afterUpdate = args.Any(a => a.Equals(AfterUpdateArg, StringComparison.OrdinalIgnoreCase));
+
+        using var single = new Mutex(true, @"Local\RdpManagerVPN.Tray", out bool first);
+        if (!first)
+        {
+            // l'icona c'è già: aperto dall'utente (menu Start, RdpManager) si chiede all'icona di mostrare la plancia
+            if (!atLogon && !afterUpdate)
+                PlanciaSignal.TrySignal();
+            return 0;
+        }
+
         if (TrayAutoStart.ShouldSkipAtLogon(atLogon, ClientSettings.Load(ClientPaths.Settings(programData))))
             return 0;
 
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new TrayApp(programData, exePath));
+        Application.Run(new TrayApp(programData, exePath, atLogon ? TrayStart.Silent : afterUpdate ? TrayStart.AfterUpdate : TrayStart.OpenPlancia));
         return 0;
     }
 
