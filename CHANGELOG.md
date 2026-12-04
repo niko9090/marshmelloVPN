@@ -1,5 +1,18 @@
 # Novità di marshmelloVPN
 
+## 2.2.1
+
+**Connessione più stabile sui portatili**
+- Quando il PC esce di casa o ci rientra (anche al risveglio dalla sospensione in un'altra rete), marshmelloVPN se ne
+  accorge in pochi secondi e si ricollega al server con l'indirizzo giusto (quello di casa o quello pubblico). Prima
+  poteva restare senza VPN fino a 5 minuti.
+- Un Wi-Fi che cade e torna in pochi secondi non fa riconnettere niente. Le schede di rete virtuali (Hyper-V,
+  VirtualBox, WSL, altre VPN come Tailscale) non confondono più la scelta: contano solo il Wi-Fi e il cavo.
+
+**Il marshmallow cambia colore**
+- Verde quando va tutto bene, giallo mentre si collega, rosso quando c'è un problema, grigio quando la VPN è spenta:
+  nell'area di notifica e in alto nella plancia. L'icona del programma resta il marshmallow rosa.
+
 ## 2.2.0
 
 **Nomi al posto dei numeri**

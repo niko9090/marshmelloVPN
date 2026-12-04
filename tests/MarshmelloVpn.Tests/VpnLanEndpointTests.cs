@@ -50,13 +50,13 @@ public class VpnLanEndpointTests
         Assert.Equal("203.0.113.5:51820", VpnEndpointChoice.Apply(ClientProfile.Check(VpnClientProfileTests.Conf()).Config!, true).Endpoint);
     }
 
-    private sealed class Adapter(byte[]? config) : INtAdapter
+    private sealed class Adapter(Func<byte[]?> config) : INtAdapter
     {
         public void SetConfiguration(byte[] block) { }
         public void AddAddress(IPAddress ip, int prefix) { }
         public void AddRoute(IPAddress network, int prefix) { }
         public void Up() { }
-        public byte[]? GetConfiguration() => config;
+        public byte[]? GetConfiguration() => config();
         public void Dispose() { }
     }
 
@@ -68,18 +68,39 @@ public class VpnLanEndpointTests
     private sealed class Rig
     {
         public readonly List<string> Hosts = [];
+        public readonly List<string> Log = [];
         public DateTime Now = T0;
+        public IReadOnlyList<IPAddress> Local;
+        public bool ServerAnswers;     // false: handshake 0, il server non risponde
         public ClientSupervisor Sup;
 
-        public Rig(string conf, IReadOnlyList<IPAddress> local)
+        public Rig(string conf, IReadOnlyList<IPAddress> local, bool serverAnswers = false)
         {
+            Local = local;
+            ServerAnswers = serverAnswers;
             var cfg = ClientProfile.Check(conf).Config!;
-            var block = WireGuardNtStructs.BuildConfiguration(cfg, IPAddress.Loopback); // handshake 0: il server non risponde
-            var runner = new VpnTunnelRunner(new Driver(() => new Adapter(block)), h => { Hosts.Add(h); return IPAddress.Loopback; });
-            Sup = new ClientSupervisor(runner, () => ClientProfile.Check(conf), () => new ClientSettings(), () => Now, _ => { }, () => local);
+            var block = WireGuardNtStructs.BuildConfiguration(cfg, IPAddress.Loopback);
+            var runner = new VpnTunnelRunner(new Driver(() => new Adapter(() =>
+            {
+                var b = (byte[])block.Clone();
+                if (ServerAnswers) // ultimo handshake di 5 secondi fa nel primo peer
+                    System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(80 + 120), Now.AddSeconds(-5).ToFileTimeUtc());
+                return b;
+            })), h => { Hosts.Add(h); return IPAddress.Loopback; });
+            Sup = new ClientSupervisor(runner, () => ClientProfile.Check(conf), () => new ClientSettings(), () => Now, Log.Add, () => Local);
         }
 
         public void Advance(TimeSpan d) => Now += d;
+
+        /// <summary>Il ciclo del servizio per <paramref name="seconds"/> secondi, un passo ogni 2.</summary>
+        public void Run(int seconds)
+        {
+            for (int i = 0; i < seconds; i += 2)
+            {
+                Sup.Tick();
+                Advance(TimeSpan.FromSeconds(2));
+            }
+        }
     }
 
     [Fact]
@@ -104,6 +125,69 @@ public class VpnLanEndpointTests
         rig.Advance(TimeSpan.FromSeconds(2));
         rig.Sup.Tick();
         Assert.Equal(["203.0.113.5", "192.168.1.117"], rig.Hosts);
+    }
+
+    [Fact]
+    public void IndirizziDiQuestoPc_SoloSchedeConGateway_SenzaLoopbackNeTunnel()
+    {
+        var local = VpnEndpointChoice.LocalAddresses();
+        Assert.DoesNotContain(local, IPAddress.IsLoopback);
+        var noGateway = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => !n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses.Select(u => u.Address))
+            .Where(a => !local.Contains(a));
+        Assert.All(noGateway, a => Assert.DoesNotContain(a, local));
+    }
+
+    [Fact]
+    public void Portatile_EsceDiCasa_PassaAlNomePubblicoInPochiSecondi()
+    {
+        var rig = new Rig(ConfWithLan(), OnLan, serverAnswers: true);
+        rig.Run(60);
+        Assert.Equal(["192.168.1.117"], rig.Hosts);
+        rig.Local = Elsewhere;                        // fuori casa (o sveglio dopo la sospensione in un'altra rete)
+        rig.Run(12);
+        Assert.Equal(["192.168.1.117", "203.0.113.5"], rig.Hosts);
+        Assert.Contains(rig.Log, l => l.Contains("rete è cambiata"));
+        rig.Run(120);
+        Assert.Equal(2, rig.Hosts.Count);             // poi resta lì
+    }
+
+    [Fact]
+    public void Portatile_TornaACasa_PassaAllIndirizzoDiCasa()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere, serverAnswers: true);
+        rig.Run(30);
+        Assert.Equal(["203.0.113.5"], rig.Hosts);
+        rig.Local = OnLan;
+        rig.Run(12);
+        Assert.Equal(["203.0.113.5", "192.168.1.117"], rig.Hosts);
+    }
+
+    [Fact]
+    public void ReteCheSparisceUnAttimo_NonRiaccendeIlTunnel()
+    {
+        var rig = new Rig(ConfWithLan(), OnLan, serverAnswers: true);
+        rig.Run(20);
+        rig.Local = [];                               // Wi-Fi giù: nessun indirizzo, si aspetta
+        rig.Run(30);
+        rig.Local = Elsewhere;                        // un indirizzo diverso per un solo giro
+        rig.Run(2);
+        rig.Local = OnLan;
+        rig.Run(30);
+        Assert.Equal(["192.168.1.117"], rig.Hosts);
+    }
+
+    [Fact]
+    public void ReteDiUnAltroConLaStessaSottorete_NonRimbalzaFraIDueIndirizzi()
+    {
+        // un'altra rete 192.168.1.x: si prova l'indirizzo di casa, non risponde, si passa al pubblico e lì si resta
+        var rig = new Rig(ConfWithLan(), OnLan);
+        rig.Run(30);
+        Assert.Equal(["192.168.1.117", "203.0.113.5"], rig.Hosts);
+        rig.ServerAnswers = true;
+        rig.Run(180);
+        Assert.Equal(2, rig.Hosts.Count);
     }
 
     [Fact]

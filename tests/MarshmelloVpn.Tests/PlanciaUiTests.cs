@@ -34,6 +34,35 @@ public sealed class PlanciaUiTests
             }
     }
 
+    [Theory]
+    [InlineData(MarshmallowMood.Felice, "verde")]
+    [InlineData(MarshmallowMood.InAttesa, "giallo")]
+    [InlineData(MarshmallowMood.Triste, "rosso")]
+    [InlineData(MarshmallowMood.Addormentato, "grigio")]
+    public void ColoreDelMarshmallow_DiceComeSta_AncheA16Pixel(MarshmallowMood mood, string color)
+    {
+        foreach (var size in new[] { 16, 32 })
+        {
+            using var bmp = MarshmallowIcon.Render(size, mood);
+            var c = bmp.GetPixel(size / 5, size * 4 / 5); // corpo, in basso a sinistra: lontano dalla faccia
+            switch (color)
+            {
+                case "verde": Assert.True(c.G > c.R + 40 && c.G > c.B + 30, $"{size}px: {c}"); break;
+                case "giallo": Assert.True(c.R > c.B + 60 && c.G > c.B + 40 && Math.Abs(c.R - c.G) < 70, $"{size}px: {c}"); break;
+                case "rosso": Assert.True(c.R > c.G + 50 && c.R > c.B + 50, $"{size}px: {c}"); break;
+                case "grigio": Assert.True(Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B)) < 16, $"{size}px: {c}"); break;
+            }
+        }
+    }
+
+    [Fact]
+    public void IconaDelProgramma_ResteIlMarshmallowRosa()
+    {
+        using var bmp = MarshmallowIcon.Render(32, MarshmallowMood.Felice, brand: true);
+        var c = bmp.GetPixel(32 / 5, 32 * 4 / 5);
+        Assert.True(c.R > c.G + 15 && c.R >= c.B, c.ToString());
+    }
+
     [Fact]
     public void IconaDelProgramma_ContieneLeDimensioniDiWindows()
     {

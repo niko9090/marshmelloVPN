@@ -12,14 +12,21 @@ public static class VpnEndpointChoice
     /// <summary>Senza handshake dopo questo tempo dall'accensione si prova l'altro endpoint (pubblico ↔ LAN).</summary>
     public static readonly TimeSpan SwitchTimeout = TimeSpan.FromSeconds(20);
 
-    /// <summary>Indirizzi IPv4/IPv6 delle schede attive di questo PC (vuoto se il sistema non li dà).</summary>
+    /// <summary>
+    /// Indirizzi delle schede attive che escono davvero in rete (hanno un gateway IPv4): il Wi-Fi o il cavo. Le schede
+    /// virtuali (Hyper-V, VirtualBox, WSL), gli altri tunnel e quello della VPN stessa non hanno gateway e non contano:
+    /// con il Wi-Fi giù l'elenco è vuoto. Vuoto anche se il sistema non risponde.
+    /// </summary>
     public static IReadOnlyList<IPAddress> LocalAddresses()
     {
         try
         {
             return System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)
-                .SelectMany(n => n.GetIPProperties().UnicastAddresses.Select(u => u.Address))
+                .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up
+                            && n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                .Select(n => n.GetIPProperties())
+                .Where(p => p.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
+                .SelectMany(p => p.UnicastAddresses.Select(u => u.Address))
                 .ToList();
         }
         catch (System.Net.NetworkInformation.NetworkInformationException)
