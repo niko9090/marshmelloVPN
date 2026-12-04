@@ -139,13 +139,14 @@ internal static class PlanciaSignal
 {
     public const string Name = @"Local\RdpManagerVPN.ApriPlancia";
 
-    public static EventWaitHandle Create() => new(false, EventResetMode.AutoReset, Name);
+    /// <param name="name">Solo le prove ne usano un altro (quello vero può essere già dell'icona accesa).</param>
+    public static EventWaitHandle Create(string name = Name) => new(false, EventResetMode.AutoReset, name);
 
-    public static bool TrySignal()
+    public static bool TrySignal(string name = Name)
     {
         try
         {
-            using var e = EventWaitHandle.OpenExisting(Name);
+            using var e = EventWaitHandle.OpenExisting(name);
             return e.Set();
         }
         catch (Exception ex) when (ex is WaitHandleCannotBeOpenedException or UnauthorizedAccessException)

@@ -111,9 +111,10 @@ public sealed class PlanciaUiTests
     [Fact]
     public void SegnaleApriPlancia_SenzaIconaAccesa_NonSiInvia_ConLIconaSi()
     {
-        Assert.False(PlanciaSignal.TrySignal());
-        using var listening = PlanciaSignal.Create();
-        Assert.True(PlanciaSignal.TrySignal());
+        var name = @"Local\RdpManagerVPN.ProvaPlancia-" + Guid.NewGuid().ToString("N");
+        Assert.False(PlanciaSignal.TrySignal(name));
+        using var listening = PlanciaSignal.Create(name);
+        Assert.True(PlanciaSignal.TrySignal(name));
         Assert.True(listening.WaitOne(1000));
     }
 }
