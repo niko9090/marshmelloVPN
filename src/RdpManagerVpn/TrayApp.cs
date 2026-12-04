@@ -51,6 +51,10 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private ReleaseInfo? _available;
     private Version? _notified;
     private bool _updating;
+    private UpdateStep? _updateStep;
+    private int _shownPercent = -1;
+    private bool _justUpdated;
+    private System.Windows.Forms.Timer? _installWatch;
     private ClientSettings _settings;
     private Icon? _currentIcon;
     private string _lastStateKey = "";
@@ -126,9 +130,15 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             TryStart();
         Refresh();
 
-        // aperta dall'utente: subito la plancia (appena parte il ciclo dei messaggi); dopo un aggiornamento silenzioso solo un fumetto
+        // aperta dall'utente: subito la plancia (appena parte il ciclo dei messaggi). Dopo un aggiornamento: se era partito
+        // dalla plancia la si riapre con «aggiornata» (il seguito dell'animazione), altrimenti solo un fumetto.
         if (start == TrayStart.OpenPlancia)
             _invoker.BeginInvoke(ShowPlancia);
+        else if (start == TrayStart.AfterUpdate && UpdateReopenMarker.Take(UpdateDownloader.DefaultFolder, DateTime.UtcNow))
+        {
+            _justUpdated = true;
+            _invoker.BeginInvoke(ShowPlancia);
+        }
         else if (start == TrayStart.AfterUpdate)
             ShowBalloon($"marshmelloVPN è aggiornata alla versione {AppInfo.VersionText}: fai clic qui per aprire la plancia.", ShowPlancia, ToolTipIcon.Info);
 
@@ -237,6 +247,14 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     public bool CanToggle => _lastState is not TunnelState.InArresto;
     public ReleaseInfo? AvailableUpdate => _available;
     public bool UpdateInProgress => _updating;
+    public UpdateStep? UpdateProgress => _updateStep;
+    public bool JustUpdated => _justUpdated;
+
+    public void DismissJustUpdated()
+    {
+        _justUpdated = false;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
     public string ServerGuess => _serverGuess;
     public NetworkWatcher Watcher => _watcher;
     public bool ExitWanted => _settings.UscitaDaCasa;
@@ -448,33 +466,82 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             InstallUpdate(install);
     }
 
-    /// <summary>Scarica e verifica l'installer, lo avvia elevato e silenzioso, poi chiude l'icona (la riapre l'installer).</summary>
+    /// <summary>
+    /// L'aggiornamento si vede nella plancia (che si apre se era chiusa): controllo dell'ultima versione, scaricamento con la
+    /// percentuale, verifica, richiesta di Windows, installazione. L'installer gira senza finestre; quando ferma l'icona
+    /// (taskkill) la plancia sparisce e l'icona nuova la riapre con «aggiornata». Se dopo 3 minuti l'icona è ancora viva
+    /// l'installazione non è andata: si torna come prima e lo si dice.
+    /// </summary>
     private async void InstallUpdate(ReleaseInfo release)
     {
         if (_updating)
             return;
         _updating = true;
+        _justUpdated = false;
         _updateItem.Enabled = false;
-        _updateItem.Text = "Scaricamento dell'aggiornamento…";
-        Changed?.Invoke(this, EventArgs.Empty);
+        _updateItem.Text = "Aggiornamento in corso…";
+        ShowPlancia();
+        SetUpdateStep(new UpdateStep(UpdateStage.Controllo, 0, release.Version));
+        bool started = false;
         try
         {
-            var result = await _updater.DownloadAndInstallAsync(release);
+            var progress = new Progress<UpdateStep>(step => SetUpdateStep(step));
+            var result = await _updater.DownloadAndInstallAsync(release, progress);
             if (result.Status == SelfUpdateStatus.Started)
             {
-                ExitApp();
+                started = true;
+                UpdateReopenMarker.Write(UpdateDownloader.DefaultFolder, DateTime.UtcNow);
+                // l'icona sparisce subito: fermata dall'installer resterebbe un'icona fantasma fino al passaggio del mouse
+                _icon.Visible = false;
+                WatchInstall();
                 return;
             }
-            MessageBox.Show(result.Message, "marshmelloVPN", MessageBoxButtons.OK,
+            SetUpdateStep(null);
+            MessageBox.Show(_plancia is { IsDisposed: false } p ? p : null, result.Message, "marshmelloVPN", MessageBoxButtons.OK,
                 result.Status == SelfUpdateStatus.Declined ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         }
         finally
         {
-            _updating = false;
-            _updateItem.Enabled = true;
-            _updateItem.Text = _available is { } a ? $"Installa aggiornamento {a.Version.ToString(3)}" : "Cerca aggiornamenti";
-            Changed?.Invoke(this, EventArgs.Empty);
+            if (!started)
+                EndUpdate();
         }
+    }
+
+    private void SetUpdateStep(UpdateStep? step)
+    {
+        // durante lo scaricamento si ridisegna solo quando cambia la percentuale (i pezzi arrivano a centinaia)
+        int percent = step is { Stage: UpdateStage.Scaricamento } s ? (int)(s.Fraction * 100) : -1;
+        bool sameDownload = percent >= 0 && percent == _shownPercent && _updateStep?.Stage == UpdateStage.Scaricamento;
+        _updateStep = step;
+        _shownPercent = percent;
+        if (!sameDownload)
+            Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void WatchInstall()
+    {
+        _installWatch = new System.Windows.Forms.Timer { Interval = (int)TimeSpan.FromMinutes(3).TotalMilliseconds };
+        _installWatch.Tick += (_, _) =>
+        {
+            _installWatch.Stop();
+            _installWatch.Dispose();
+            _installWatch = null;
+            _icon.Visible = true;
+            UpdateReopenMarker.Take(UpdateDownloader.DefaultFolder, DateTime.UtcNow);
+            EndUpdate();
+            ShowBalloon("L'aggiornamento non si è concluso. Riprova con «Installa adesso» nella plancia.", ShowPlancia, ToolTipIcon.Warning);
+        };
+        _installWatch.Start();
+    }
+
+    private void EndUpdate()
+    {
+        _updating = false;
+        _updateStep = null;
+        _shownPercent = -1;
+        _updateItem.Enabled = true;
+        _updateItem.Text = _available is { } a ? $"Installa aggiornamento {a.Version.ToString(3)}" : "Cerca aggiornamenti";
+        Changed?.Invoke(this, EventArgs.Empty);
     }
 
     private void ExitApp()
@@ -490,6 +557,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _timer.Stop();
         _updateTimer.Stop();
         _updateTimer.Dispose();
+        _installWatch?.Dispose();
         _icon.Visible = false;
         _icon.Dispose();
         _currentIcon?.Dispose();

@@ -62,4 +62,24 @@ public static class PlanciaText
     /// <summary>Riga dell'aggiornamento disponibile, in alto nella plancia.</summary>
     public static string UpdateBanner(Version available) =>
         $"È disponibile marshmelloVPN {available.ToString(3)} (questa è la {AppInfo.VersionText}).";
+
+    /// <summary>Il passo dell'aggiornamento in corso, come lo legge l'utente nella striscia in alto.</summary>
+    public static string UpdateStepText(UpdateStep step)
+    {
+        var v = step.Version.ToString(3);
+        return step.Stage switch
+        {
+            UpdateStage.Controllo => "Cerco l'ultima versione di marshmelloVPN…",
+            UpdateStage.Scaricamento => $"Scarico marshmelloVPN {v}… {(int)(Math.Clamp(step.Fraction, 0, 1) * 100)}%",
+            UpdateStage.Verifica => "Controllo che il file sia proprio quello pubblicato…",
+            UpdateStage.Autorizzazione => "Rispondi «Sì» alla richiesta di Windows per installare (serve l'amministratore)…",
+            _ => $"Installo la {v}: la VPN si spegne per pochi secondi, poi marshmelloVPN si riapre da sola.",
+        };
+    }
+
+    /// <summary>Dopo l'aggiornamento partito dalla plancia: la plancia si riapre con questo.</summary>
+    public static string JustUpdatedText() => $"Fatto! marshmelloVPN è aggiornata alla {AppInfo.VersionText}.";
+
+    /// <summary>Il titolo della finestra: il nome con la versione.</summary>
+    public static string WindowTitle() => $"marshmelloVPN {AppInfo.VersionText}";
 }

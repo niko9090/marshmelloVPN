@@ -77,6 +77,9 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=no
+; Fino alla 2.0.x l'icona era quella di RdpManager: Windows la tiene in memoria (menu Start, barra delle applicazioni,
+; App installate) anche dopo l'aggiornamento. Così, alla fine, Esplora risorse ricarica le icone.
+ChangesAssociations=yes
 
 [Languages]
 Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"
@@ -120,6 +123,8 @@ Filename: "{app}\{#AppExe}"; Parameters: "--installa-servizio --senza-avvio"; Ch
 Filename: "{app}\{#AppExe}"; Parameters: "--importa-rdpmanager"; Check: IsMigration; Flags: runhidden waituntilterminated; StatusMsg: "Importazione del tunnel di RdpManager..."
 ; Con il file di configurazione (accanto all'installer o /CONFIG): chiave, registrazione, profilo, tunnel; poi il riepilogo.
 Filename: "{app}\{#AppExe}"; Parameters: "--configura ""{code:ConfigFile}"""; Check: HasConfigFile and not IsMigration; Flags: waituntilterminated; StatusMsg: "Configurazione di marshmelloVPN..."
+; Ricarica le icone di Windows anche per l'utente (la vecchia icona di RdpManager restava nel menu Start).
+Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Check: not IsSystemAccount; Flags: runhidden nowait runasoriginaluser skipifdoesntexist
 ; L'icona parte con l'utente che ha avviato l'installazione (non con l'amministratore dell'UAC); anche in silenzioso (aggiornamento
 ; automatico: l'installer l'aveva chiusa). Mai dentro un'installazione fatta da SYSTEM: partirà all'accesso degli utenti.
 ; Installazione fatta a mano: si apre la plancia. Aggiornamento silenzioso: l'icona riparte senza finestre e dice la versione nuova.

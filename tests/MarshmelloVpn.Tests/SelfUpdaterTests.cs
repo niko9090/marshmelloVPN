@@ -75,7 +75,7 @@ public sealed class SelfUpdaterTests : IDisposable
         Assert.Equal(SelfUpdateStatus.Started, result.Status);
         var (path, args) = Assert.Single(launcher.Launched);
         Assert.Equal(Path.Combine(_dir, "RdpManagerVPN-Setup.exe"), path);
-        Assert.Equal("/SILENT /SUPPRESSMSGBOXES /NORESTART", args);
+        Assert.Equal("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART", args);
         Assert.Equal(InstallerBytes, File.ReadAllBytes(path));
     }
 
@@ -140,13 +140,13 @@ public sealed class SelfUpdaterTests : IDisposable
     }
 
     [Fact]
-    public void Si_controlla_all_avvio_e_poi_ogni_12_ore()
+    public void Si_controlla_all_avvio_e_poi_ogni_ora()
     {
         var now = new DateTime(2026, 12, 1, 8, 0, 0, DateTimeKind.Utc);
         Assert.True(SelfUpdater.IsDue(null, now));
-        Assert.False(SelfUpdater.IsDue(now.AddHours(-11.9), now));
-        Assert.True(SelfUpdater.IsDue(now.AddHours(-12), now));
-        Assert.Equal(TimeSpan.FromHours(12), SelfUpdater.Interval);
+        Assert.False(SelfUpdater.IsDue(now.AddMinutes(-59), now));
+        Assert.True(SelfUpdater.IsDue(now.AddHours(-1), now));
+        Assert.Equal(TimeSpan.FromHours(1), SelfUpdater.Interval);
         Assert.Equal("https://api.github.com/repos/niko9090/marshmelloVPN/releases/latest", AppInfo.LatestReleaseApiUrl);
     }
 }
