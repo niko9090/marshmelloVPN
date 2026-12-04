@@ -69,9 +69,13 @@ public class InstallerScriptTests
         Assert.Contains("Root: HKLM; Subkey: \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\"; ValueType: string; ValueName: \"RdpManagerVPN\"; ValueData: \"\"\"{app}\\{#AppExe}\"\" --avvio-automatico\"; Flags: uninsdeletevalue", reg);
         Assert.Contains("Root: HKCU; Subkey: \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\"; ValueType: none; ValueName: \"RdpManagerVPN\"; Flags: deletevalue", reg);
         var run = Section("Run");
-        var tray = run.Split('\n').Single(l => l.Contains("postinstall"));
-        Assert.Contains("Check: not IsSystemAccount", tray);
-        Assert.DoesNotContain("skipifsilent", tray); // dopo l'aggiornamento silenzioso l'icona si riapre
+        var trays = run.Split('\n').Where(l => l.Contains("postinstall")).ToList();
+        Assert.Equal(2, trays.Count);
+        Assert.All(trays, t => Assert.Contains("Check: not IsSystemAccount", t));
+        Assert.All(trays, t => Assert.DoesNotContain("skipifsilent", t)); // dopo l'aggiornamento silenzioso l'icona si riapre
+        // a mano: si apre la plancia (nessun parametro); silenzioso: solo il fumetto con la versione nuova
+        Assert.Contains(trays, t => t.Contains("and not WizardSilent") && !t.Contains("Parameters:"));
+        Assert.Contains(trays, t => t.Contains("and WizardSilent") && t.Contains("Parameters: \"--dopo-aggiornamento\""));
     }
 
     [Fact]

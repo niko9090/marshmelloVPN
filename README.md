@@ -6,9 +6,13 @@ dal PC dell'assistenza si raggiunge in desktop remoto anche quando il PC è fuor
 
 - un **servizio Windows** («marshmelloVPN», nome tecnico `RdpManagerVpnClient`) tiene acceso il tunnel con il driver
   ufficiale **wireguard-nt** (firmato WireGuard LLC), anche prima dell'accesso dell'utente, e lo ricrea da solo se cade;
-- un'**icona nell'area di notifica** mostra lo stato (Connesso / Non connesso / il server non risponde) e l'indirizzo VPN,
-  con Connetti/Disconnetti, «Avvia con Windows», «Riconnetti da solo se cade», «Carica file di configurazione…» e
-  «Cerca aggiornamenti»;
+- un'**icona nell'area di notifica** a forma di marshmallow mostra lo stato con la faccia (felice: collegata; triste: c'è
+  un problema; addormentato: spenta) e ha nel menu Connetti/Disconnetti, «Avvia con Windows», «Riconnetti da solo se
+  cade», «Carica file di configurazione…» e «Cerca aggiornamenti»;
+- la **plancia** (doppio clic sull'icona) mostra questo PC e tutti i PC della rete, in linea o no, con desktop remoto,
+  invio di file (anche trascinandoli), cartelle condivise, verifica del collegamento e copia dell'indirizzo; i file
+  mandati dagli altri PC dello stesso account si accettano o rifiutano da una richiesta. Usa l'account del server di
+  RdpManager (preso da RdpManager se c'è, altrimenti «Accedi…»);
 - la configurazione arriva da un file **`.rdpmconfig`** preparato da chi gestisce il server: la chiave privata nasce sul PC
   e non lo lascia mai, al server va solo quella pubblica.
 
@@ -30,8 +34,9 @@ Disinstallazione: da *Impostazioni › App* («marshmelloVPN»). Toglie servizio
 
 ## Aggiornamenti
 
-L'icona controlla da sola le release di questo repository **all'avvio e ogni 12 ore**. Quando c'è una versione nuova
-compare un fumetto: con un clic (o con «Installa aggiornamento» nel menu dell'icona) scarica `RdpManagerVPN-Setup.exe`,
+L'icona controlla da sola le release di questo repository **all'avvio e ogni 12 ore**, e subito quando si apre la plancia.
+Quando c'è una versione nuova compare un fumetto e la plancia lo dice in alto: con «Installa adesso» (o con «Installa
+aggiornamento» nel menu dell'icona) scarica `RdpManagerVPN-Setup.exe`,
 lo confronta con `SHA256SUMS.txt` della stessa release e, solo se coincide, lo avvia come amministratore in modo
 silenzioso. Servizio e icona si fermano per pochi secondi e ripartono da soli; profilo e impostazioni restano.
 «Cerca aggiornamenti» nel menu fa il controllo subito.
