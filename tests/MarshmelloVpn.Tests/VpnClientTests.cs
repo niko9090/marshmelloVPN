@@ -245,6 +245,8 @@ public class VpnClientServiceTests
         new ClientServiceInstaller(runner).Install(@"C:\App\RdpManagerVpn.exe");
         Assert.StartsWith("create RdpManagerVpnClient binPath= \"C:\\App\\RdpManagerVpn.exe\" --servizio start= auto", runner.Calls[1]);
         Assert.Contains(runner.Calls, c => c.StartsWith("failure RdpManagerVpnClient"));
+        // riavvio anche quando il servizio si ferma da sé con un errore (prima la VPN restava spenta fino al riavvio del PC)
+        Assert.Contains("failureflag RdpManagerVpnClient 1", runner.Calls);
         Assert.Contains(runner.Calls, c => c.StartsWith("sdset RdpManagerVpnClient"));
         Assert.DoesNotContain(runner.Calls, c => c.Contains("obj="));
     }

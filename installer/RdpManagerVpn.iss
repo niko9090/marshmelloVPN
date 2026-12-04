@@ -61,6 +61,9 @@ OutputBaseFilename=RdpManagerVPN-Setup
 #endif
 VersionInfoProductName={#AppName}
 PrivilegesRequired=admin
+; Ogni installazione lascia un registro in %TEMP% («Setup Log AAAA-MM-GG #NNN.txt»): se va in errore si sa dove e perché
+; (prima solo gli aggiornamenti automatici, con /LOG, ne avevano uno).
+SetupLogging=yes
 DefaultDirName={autopf}\RdpManager VPN
 DisableDirPage=yes
 DefaultGroupName={#AppName}
