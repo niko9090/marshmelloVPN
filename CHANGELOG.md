@@ -1,5 +1,16 @@
 # Novità di marshmelloVPN
 
+## 2.0.1
+
+**Aggiornamento bloccato nella cartella temporanea («Errore 5: Accesso negato»): sistemato**
+- Su alcuni PC un antivirus o un criterio di sicurezza vieta di eseguire programmi dalla cartella temporanea di Windows
+  (%TEMP%). L'installer ci mette una sua parte e si fermava subito con «Impossibile eseguire un file nella cartella
+  temporanea… Errore 5: Accesso negato».
+- Ora l'aggiornamento automatico avvia l'installer con una cartella temporanea sua, accanto al file scaricato. La richiesta
+  di amministratore (UAC) ora mostra il nome di marshmelloVPN invece di quello dell'installer.
+- I PC che già si bloccavano devono installare questa versione a mano una volta: l'aggiornamento lo avvia ancora la versione
+  installata, che non ha la correzione. Si può farlo anche da RdpManager 1.21.0, che usa già la cartella temporanea sua.
+
 ## 2.0.0
 
 **marshmelloVPN diventa un programma a sé**

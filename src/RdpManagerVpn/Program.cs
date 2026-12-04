@@ -26,6 +26,11 @@ internal static class Program
         if (args.Length > 0 && args[0].Equals("--servizio", StringComparison.OrdinalIgnoreCase))
             return ClientServiceHost.Run(programData, exeDir);
 
+        // «--esegui-installer <installer> <argomenti>»: avviato con UAC dall'aggiornamento automatico, avvia l'installer con una
+        // cartella temporanea accanto a sé (da %TEMP% su alcuni PC non si può eseguire; un processo elevato non eredita TMP e TEMP).
+        if (ElevatedInstaller.IsMode(args))
+            return ElevatedInstaller.Run(args);
+
         // «--installa-servizio» e «--rimuovi [--tutto]»: servono l'amministratore. L'installer li lancia già elevato (nessun UAC);
         // il rilancio con UAC resta solo come ultima risorsa (versione portatile, servizio mancante).
         if (args.Length > 0 && (args[0].Equals(InstallArg, StringComparison.OrdinalIgnoreCase) || args[0].Equals(RemoveArg, StringComparison.OrdinalIgnoreCase)))
