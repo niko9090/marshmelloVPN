@@ -308,7 +308,7 @@ internal sealed class PlanciaForm : Form
         _accountButton.Click += (_, _) => _accountMenu.Show(_accountButton, new Point(0, _accountButton.Height));
         _accountPanel.SignInClicked += async (_, _) => await PanelSignInAsync();
         _accountPanel.RegisterClicked += async (_, _) => await RegisterAsync(_accountPanel.Server, _accountPanel.User);
-        Shown += async (_, _) =>
+        Shown += (_, _) =>
         {
             // accesso con la password provvisoria rimasto a metà (finestra chiusa): si riprende da qui
             if (_net.Account.Source == VpnAccountSource.Own && _net.Account.State.MustChangePassword && !_net.IsStopped)
@@ -389,7 +389,7 @@ internal sealed class PlanciaForm : Form
     private void RefreshAccount()
     {
         var account = _net.Account;
-        var view = PlanciaText.AccountView(account, _net.IsStopped);
+        var view = PlanciaText.AccountView(account, _net.IsStopped, _net.CanFollowRdpManager);
         _accountButton.Text = view.AccountText;
         _accountButton.Visible = !view.ShowSignIn;
         if (!_accountMenu.Items.Cast<ToolStripItem>().Select(i => i.Text).SequenceEqual(view.MenuItems))
@@ -920,8 +920,13 @@ internal sealed class PlanciaForm : Form
 
     private AccountSwitchResult? _lastSwitch;
 
-    private Task SwitchAsync(string server, string user, string password, string? code, CancellationToken ct) =>
-        Task.Run(async () => _lastSwitch = await _net.SwitchUserAsync(server, user, password, code, ct), ct);
+    private string? _previousUser;
+
+    private Task SwitchAsync(string server, string user, string password, string? code, CancellationToken ct)
+    {
+        _previousUser = _net.Account.SignedIn ? _net.Account.Username : null;
+        return Task.Run(async () => _lastSwitch = await _net.SwitchUserAsync(server, user, password, code, ct), ct);
+    }
 
     /// <summary>Dopo un accesso, un cambio utente o una registrazione: nuova intestazione, eventuale scelta della password, elenco.</summary>
     private async Task AfterAccountChangeAsync()
@@ -930,10 +935,8 @@ internal sealed class PlanciaForm : Form
         _accountPanel.Error = "";
         _accountPanel.ClearPassword();
         RefreshHeader();
-        if (result is { Moved: true })
-            SetStatus($"Fatto: questo PC ora è dell'account «{_net.Account.Username}» (il PC «{result.DeviceName}» è passato con tutto l'indirizzo).");
-        else if (_net.Account.SignedIn)
-            SetStatus($"Fatto: ora usi l'account «{_net.Account.Username}».");
+        if (result is not null && _net.Account.SignedIn)
+            SetStatus(PlanciaText.SwitchDoneText(result, _net.Account.Username, _previousUser));
         if (result is { MustChangePassword: true })
             ChoosePassword();
         await LoadDevicesAsync(userAsked: true);
@@ -971,8 +974,18 @@ internal sealed class PlanciaForm : Form
     {
         if (item == PlanciaText.AccountMenuItems[0])
             _ = SwitchUserDialogAsync();
+        else if (item == PlanciaText.FollowRdpManagerItem)
+            _ = FollowRdpManagerAsync();
         else
             _ = ChangePasswordDialogAsync();
+    }
+
+    private async Task FollowRdpManagerAsync()
+    {
+        _net.FollowRdpManager();
+        RefreshHeader();
+        SetStatus($"Ora segui l'account di RdpManager («{_net.Account.Username}»).");
+        await LoadDevicesAsync(userAsked: true);
     }
 
     private async Task SwitchUserDialogAsync()

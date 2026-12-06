@@ -251,7 +251,7 @@ internal sealed class NetworkBackend
             // una password già rifiutata in questa sessione conta come cambiata anche se RdpManager non l'ha segnato nel suo file
             if (_session.IsStopped && !current.State.PasswordChanged && !current.State.CredentialsRejected)
                 current = current with { State = CopyRejected(current.State) };
-            var address = _profileAddress() is { Length: > 0 } fromProfile ? fromProfile : MyAddress;
+            var address = SwitchAddress();
             try
             {
                 result = await AccountSwitch.RunAsync(current, url, username, password, address, OwnStatePath, _handler, ct);
@@ -264,6 +264,63 @@ internal sealed class NetworkBackend
         _session = NewSession();
         _deviceName = null;
         return result;
+    }
+
+    /// <summary>Indirizzo di questo PC per lo spostamento: prima quello del profilo, poi quello visto sulla scheda (adesso o l'ultima
+    /// volta), e se non c'è niente resta vuoto (allora si cerca per nome).</summary>
+    private string SwitchAddress()
+    {
+        if (_profileAddress() is { Length: > 0 } fromProfile)
+            return fromProfile;
+        if (MyAddress.Length > 0)
+            return MyAddress;
+        return RememberedAddress();
+    }
+
+    private string RememberedPath => Path.Combine(_workFolder, "indirizzo-pc.txt");
+
+    private string RememberedAddress()
+    {
+        try
+        {
+            return File.Exists(RememberedPath) ? File.ReadAllText(RememberedPath).Trim() : "";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return "";
+        }
+    }
+
+    /// <summary>Ricorda l'ultimo indirizzo visto sulla scheda della VPN (serve a spostare il PC anche a VPN spenta e profilo illeggibile).</summary>
+    public void RememberAddress(string address)
+    {
+        address = (address ?? "").Trim();
+        if (address.Length == 0 || address == RememberedAddress())
+            return;
+        try
+        {
+            Directory.CreateDirectory(_workFolder);
+            File.WriteAllText(RememberedPath, address);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // non ricordato: si ritenta alla prossima occhiata
+        }
+    }
+
+    /// <summary>C'è un account di marshmelloVPN che nasconde quello di RdpManager (che pure c'è): si può tornare a seguire RdpManager.</summary>
+    public bool CanFollowRdpManager =>
+        Account.Source == VpnAccountSource.Own && SyncState.Load(_rdpManagerState) is { SignedIn: true, ServerUrl.Length: > 0 };
+
+    /// <summary>«Segui l'account di RdpManager»: <c>account.sync</c> diventa <c>account-precedente.sync</c> e da lì in poi vale l'account di RdpManager.</summary>
+    public void FollowRdpManager()
+    {
+        if (!CanFollowRdpManager)
+            return;
+        var previous = Path.Combine(_workFolder, AccountSwitch.PreviousFileName);
+        File.Move(OwnStatePath, previous, overwrite: true);
+        _session = NewSession();
+        _deviceName = null;
     }
 
     private static bool SameUser(VpnAccount current, string url, string username)

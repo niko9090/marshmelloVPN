@@ -217,6 +217,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             _myAddress = adapterIp;
         else if (profile.IpAddress.Length > 0)
             _myAddress = profile.IpAddress;
+        _net.RememberAddress(_myAddress);
         if (profile.IpAddress.Length > 0)
             _profileAddress = profile.IpAddress; // anche con la VPN spenta: serve al cambio utente per spostare il PC
         _serverGuess = SignInForm.GuessServer(profile.Config?.Endpoint);
