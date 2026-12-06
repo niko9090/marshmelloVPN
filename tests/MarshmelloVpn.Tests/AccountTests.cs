@@ -604,4 +604,130 @@ public sealed class AccountTests : IDisposable
         Assert.Equal("Cambia password", change.Text);
         Assert.Equal(3, All(change).OfType<TextBox>().Count());
     }
+
+    // ───────────── correzioni del controllo: riconoscere il PC, messaggio onesto, segui RdpManager ─────────────
+
+    private static FakeHandler ServerWith(string deviceName, string address, string owner) => new((req, _) =>
+    {
+        var path = req.RequestUri!.AbsolutePath;
+        if (path.EndsWith("/v1/login"))
+            return Json(HttpStatusCode.OK, """{"token":"tok-nuovo","mustChangePassword":false,"generation":1}""");
+        if (path.EndsWith("/v1/vpn/overview"))
+            return Json(HttpStatusCode.OK, $$"""{"devices":[{"name":"{{deviceName}}","address":"{{address}}","connected":true,"owner":"{{owner}}"}]}""");
+        if (path.EndsWith("/sposta"))
+            return Json(HttpStatusCode.OK, $$"""{"name":"{{deviceName}}","address":"{{address}}/32"}""");
+        return new HttpResponseMessage(HttpStatusCode.NotFound);
+    });
+
+    [Fact]
+    public async Task Cambio_utente_con_profilo_illeggibile_usa_l_ultimo_indirizzo_ricordato()
+    {
+        State("vecchio").Save(OwnPath);
+        var handler = Server("vecchio");
+        var net = NewBackend(handler, profileAddress: "");
+        net.RememberAddress("10.66.0.5"); // visto sulla scheda in una sessione di prima
+
+        var result = await net.SwitchUserAsync(Url, "nuovo", "password-di-nuovo");
+
+        Assert.True(result.Moved);
+        Assert.Equal("STUDIO", result.DeviceName);
+    }
+
+    [Fact]
+    public async Task Cambio_utente_senza_indirizzi_trova_il_PC_per_nome()
+    {
+        State("vecchio").Save(OwnPath);
+        var name = VpnProvisioning.SafeName(Environment.MachineName);
+        var handler = ServerWith(name, "10.66.0.99", "vecchio");
+        var net = NewBackend(handler, profileAddress: "");
+
+        var result = await net.SwitchUserAsync(Url, "nuovo", "password-di-nuovo");
+
+        Assert.True(result.Moved);
+        Assert.False(result.PcNotFound);
+        Assert.Contains(handler.Requests, r => r.Path.EndsWith("/v1/vpn/devices/" + Uri.EscapeDataString(name) + "/sposta"));
+    }
+
+    [Fact]
+    public async Task Cambio_utente_l_indirizzo_del_profilo_vale_piu_di_quello_ricordato()
+    {
+        State("vecchio").Save(OwnPath);
+        var handler = Server("vecchio"); // STUDIO 10.66.0.5 è del vecchio; ALTRO 10.66.0.9 è già del nuovo
+        var net = NewBackend(handler, profileAddress: "10.66.0.5");
+        net.RememberAddress("10.66.0.9");
+
+        var result = await net.SwitchUserAsync(Url, "nuovo", "password-di-nuovo");
+
+        Assert.Equal("STUDIO", result.DeviceName);
+    }
+
+    [Fact]
+    public async Task Cambio_utente_con_PC_non_riconosciuto_lo_dice_senza_dire_Fatto()
+    {
+        State("vecchio").Save(OwnPath);
+        var handler = ServerWith("ALTRO-PC-NOME", "10.66.0.50", "vecchio");
+        var net = NewBackend(handler, profileAddress: "10.66.0.77");
+
+        var result = await net.SwitchUserAsync(Url, "nuovo", "password-di-nuovo");
+
+        Assert.False(result.Moved);
+        Assert.True(result.PcNotFound);
+        Assert.DoesNotContain(handler.Requests, r => r.Path.EndsWith("/sposta"));
+        var text = PlanciaText.SwitchDoneText(result, "nuovo", "vecchio");
+        Assert.Equal("Ora usi l'account «nuovo». Questo PC non l'ho trovato nella rete di vecchio: se c'era, toglilo da lì.", text);
+        Assert.DoesNotContain("Fatto", text);
+        Assert.StartsWith("Fatto", PlanciaText.SwitchDoneText(new AccountSwitchResult(true, "STUDIO", false), "nuovo", "vecchio"));
+    }
+
+    [Fact]
+    public async Task Password_salvata_rifiutata_si_rifiuta_prima_di_ogni_chiamata_e_a_prescindere_dal_PC()
+    {
+        var st = State("vecchio");
+        st.CredentialsRejected = true;
+        st.Save(OwnPath);
+        var handler = ServerWith("ALTRO", "10.66.0.50", "vecchio"); // il PC non si riconoscerebbe nemmeno
+        var net = NewBackend(handler, profileAddress: "");
+
+        await Assert.ThrowsAsync<PasswordChangedException>(() => net.SwitchUserAsync(Url, "nuovo", "password-di-nuovo"));
+
+        Assert.Empty(handler.Requests); // nemmeno l'accesso al nuovo account
+        Assert.Equal("vecchio", SyncState.Load(OwnPath).Username);
+    }
+
+    [Fact]
+    public async Task Segui_l_account_di_RdpManager_toglie_quello_proprio_e_riapre_la_sessione()
+    {
+        State("niko").Save(RdpPath);
+        State("mario").Save(OwnPath);
+        var net = NewBackend(Server("mario"));
+
+        Assert.True(net.CanFollowRdpManager);
+        Assert.Contains(PlanciaText.FollowRdpManagerItem, PlanciaText.AccountView(net.Account, false, canFollowRdpManager: true).MenuItems);
+        Assert.DoesNotContain(PlanciaText.FollowRdpManagerItem, PlanciaText.AccountView(net.Account, false).MenuItems);
+        net.FollowRdpManager();
+
+        Assert.Equal(VpnAccountSource.RdpManager, net.Account.Source);
+        Assert.Equal("niko", net.Account.Username);
+        Assert.False(File.Exists(OwnPath));
+        Assert.Equal("mario", SyncState.Load(PreviousPath).Username);
+        Assert.False(net.CanFollowRdpManager);
+    }
+
+    [Fact]
+    public void Senza_account_di_RdpManager_non_si_offre_di_seguirlo()
+    {
+        State("mario").Save(OwnPath);
+        Assert.False(NewBackend().CanFollowRdpManager);
+    }
+
+    [Fact]
+    public void L_accesso_con_l_account_di_RdpManager_avverte_che_crea_un_account_a_parte()
+    {
+        var st = State("niko");
+        st.PasswordChanged = true;
+        st.Save(RdpPath);
+        var view = PlanciaText.AccountView(VpnAccount.Resolve(OwnPath, RdpPath), passwordChanged: true);
+        Assert.Contains("account di marshmelloVPN a parte", view.Notice);
+        Assert.Contains(PlanciaText.FollowRdpManagerItem, view.Notice);
+    }
 }

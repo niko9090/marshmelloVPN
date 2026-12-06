@@ -3,7 +3,8 @@ namespace MarshmelloVpn.Core;
 /// <param name="Moved">Il PC è stato spostato dal vecchio al nuovo account (stessa chiave e stesso indirizzo).</param>
 /// <param name="DeviceName">Nome del PC spostato (null se non c'era niente da spostare).</param>
 /// <param name="MustChangePassword">Il nuovo account è entrato con una password provvisoria: va scelta subito quella nuova.</param>
-public sealed record AccountSwitchResult(bool Moved, string? DeviceName, bool MustChangePassword);
+/// <param name="PcNotFound">C'era un account di prima sullo stesso server ma nella rete non si è riconosciuto questo PC (né per indirizzo né per nome): non è stato spostato.</param>
+public sealed record AccountSwitchResult(bool Moved, string? DeviceName, bool MustChangePassword, bool PcNotFound = false);
 
 /// <summary>
 /// Cambio utente: questo PC passa a un altro account. Prima si entra nel nuovo account (senza salvare), poi, se il PC della
@@ -16,7 +17,7 @@ public static class AccountSwitch
     public const string PreviousFileName = "account-precedente.sync";
 
     /// <param name="current">Account in uso adesso (anche quello di RdpManager, o nessuno).</param>
-    /// <param name="myAddress">Indirizzo VPN di questo PC (come nella plancia, con o senza «/32»).</param>
+    /// <param name="myAddress">Indirizzo VPN di questo PC (come nella plancia, con o senza «/32»); se vuoto o se non si trova, si cerca per nome.</param>
     /// <param name="ownStatePath">Dove vive <c>account.sync</c>.</param>
     /// <param name="handler">Solo le prove: risposte finte al posto della rete.</param>
     /// <exception cref="SyncServerException">Nuovo accesso rifiutato, <c>name_taken</c>, <c>same_account</c>, troppi tentativi…</exception>
@@ -32,6 +33,15 @@ public static class AccountSwitch
         url = SyncHttp.NormalizeUrl(url);
         user = user.Trim();
 
+        // 0. password salvata del vecchio account non più valida: niente segreto per spostare il PC, quindi si rifiuta subito,
+        // senza nemmeno entrare nel nuovo account (e a prescindere dal riconoscere o no il PC nell'elenco)
+        bool otherAccount = current.SignedIn && SameServer(current.ServerUrl, url)
+            && !string.Equals(SyncCrypto.NormalizeUser(current.Username), SyncCrypto.NormalizeUser(user), StringComparison.Ordinal);
+        if (otherAccount && (current.State.PasswordChanged || current.State.CredentialsRejected))
+            throw new PasswordChangedException(current.Source == VpnAccountSource.RdpManager
+                ? PasswordChangedException.RdpManagerMessage
+                : PasswordChangedException.OwnMessage);
+
         // 1. accesso al nuovo account, senza salvare niente
         var (auth, _) = await Task.Run(() => SyncCrypto.Derive(user, password), ct);
         using var http = new SyncHttp(url, handler: handler);
@@ -39,12 +49,12 @@ public static class AccountSwitch
 
         // 2. questo PC è ancora del vecchio account? (solo sullo stesso server)
         string? movedName = null;
-        if (current.SignedIn && SameServer(current.ServerUrl, url)
-            && !string.Equals(SyncCrypto.NormalizeUser(current.Username), SyncCrypto.NormalizeUser(user), StringComparison.Ordinal))
+        bool notFound = false;
+        if (otherAccount)
         {
             string? device;
             using (var dashboard = new VpnDashboardClient(url, handler))
-                device = FindOldAccountDevice(await dashboard.GetDevicesAsync(login.Token, ct), myAddress, user);
+                (device, notFound) = FindOldAccountDevice(await dashboard.GetDevicesAsync(login.Token, ct), myAddress, user);
             if (device is not null)
             {
                 var oldSecret = await OldSecretAsync(current, ct);
@@ -74,7 +84,7 @@ public static class AccountSwitch
             MustChangePassword = login.MustChangePassword,
         }.Save(ownStatePath);
 
-        return new AccountSwitchResult(movedName is not null, movedName, login.MustChangePassword);
+        return new AccountSwitchResult(movedName is not null, movedName, login.MustChangePassword, notFound);
     }
 
     private static bool SameServer(string a, string b)
@@ -89,17 +99,20 @@ public static class AccountSwitch
         }
     }
 
-    /// <summary>Nome del PC con questo indirizzo se è di un account diverso dal nuovo (null = niente da spostare).
-    /// Un proprietario sconosciuto (server vecchio) conta come «da spostare»: se non è del vecchio account il server risponde not_found.</summary>
-    private static string? FindOldAccountDevice(IReadOnlyList<VpnDashboardDevice> devices, string myAddress, string newUser)
+    /// <summary>Nome del PC di questo computer se è di un account diverso dal nuovo (null = niente da spostare). Si riconosce per
+    /// indirizzo e, se non c'è o non si trova, per nome (quello del computer, come nella plancia). <c>NotFound</c> = nessuna riga è
+    /// questo PC. Un proprietario sconosciuto (server vecchio) conta come «da spostare»: se non è del vecchio account il server risponde not_found.</summary>
+    private static (string? Device, bool NotFound) FindOldAccountDevice(IReadOnlyList<VpnDashboardDevice> devices, string myAddress, string newUser)
     {
         var mine = Bare(myAddress);
-        var row = devices.FirstOrDefault(d => mine.Length > 0 && Bare(d.Address) == mine);
+        var row = mine.Length > 0 ? devices.FirstOrDefault(d => Bare(d.Address) == mine) : null;
+        var safe = VpnProvisioning.SafeName(Environment.MachineName);
+        row ??= devices.FirstOrDefault(d => string.Equals(d.Name, safe, StringComparison.OrdinalIgnoreCase));
         if (row is null)
-            return null;
+            return (null, true);
         if (row.Owner is not null && string.Equals(SyncCrypto.NormalizeUser(row.Owner), SyncCrypto.NormalizeUser(newUser), StringComparison.Ordinal))
-            return null;
-        return row.Name;
+            return (null, false);
+        return (row.Name, false);
     }
 
     private static string Bare(string address) => (address ?? "").Split('/', 2)[0].Trim();

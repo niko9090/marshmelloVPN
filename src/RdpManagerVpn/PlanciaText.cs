@@ -99,19 +99,30 @@ public static class PlanciaText
 
     public static readonly IReadOnlyList<string> AccountMenuItems = ["Cambia utente…", "Cambia password…"];
 
+    /// <summary>Voce in più quando un account di marshmelloVPN nasconde quello di RdpManager.</summary>
+    public const string FollowRdpManagerItem = "Segui l'account di RdpManager";
+
+    /// <summary>Cosa dire dopo un cambio utente riuscito; se il PC non si è riconosciuto lo si dice, senza «Fatto».</summary>
+    public static string SwitchDoneText(AccountSwitchResult result, string newUser, string? oldUser) =>
+        result.Moved ? $"Fatto: questo PC ora è dell'account «{newUser}» (il PC «{result.DeviceName}» è passato con tutto l'indirizzo)."
+        : result.PcNotFound ? $"Ora usi l'account «{newUser}». Questo PC non l'ho trovato nella rete di {oldUser}: se c'era, toglilo da lì."
+        : $"Fatto: ora usi l'account «{newUser}».";
+
     /// <summary>Come appare l'account in alto nella plancia: riquadro di accesso al posto dell'elenco, oppure il pulsante col menu.</summary>
     /// <param name="Notice">Cosa dire sopra i campi dell'accesso.</param>
     /// <param name="AccountText">Testo del pulsante dell'account (vuoto se c'è il riquadro di accesso).</param>
     /// <param name="MenuItems">Voci del menu dell'account: mai «Esci» (un PC senza account non si può più rinnovare).</param>
     public sealed record AccountViewModel(bool ShowSignIn, string Notice, string AccountText, IReadOnlyList<string> MenuItems);
 
-    public static AccountViewModel AccountView(VpnAccount account, bool passwordChanged)
+    public static AccountViewModel AccountView(VpnAccount account, bool passwordChanged, bool canFollowRdpManager = false)
     {
         if (!account.SignedIn)
             return new AccountViewModel(true, SignInNotice, "", []);
         if (passwordChanged)
             return new AccountViewModel(true, PasswordChangedNotice + (account.Source == VpnAccountSource.RdpManager
-                ? " (qui sotto, oppure in RdpManager)." : "."), "", []);
-        return new AccountViewModel(false, "", account.Description + " ▾", AccountMenuItems);
+                ? " (qui sotto, oppure in RdpManager). Accedere qui crea un account di marshmelloVPN a parte, che non segue più RdpManager: la voce «" + FollowRdpManagerItem + "» del menu dell'account lo annulla."
+                : "."), "", []);
+        return new AccountViewModel(false, "", account.Description + " ▾",
+            canFollowRdpManager ? [.. AccountMenuItems, FollowRdpManagerItem] : AccountMenuItems);
     }
 }
