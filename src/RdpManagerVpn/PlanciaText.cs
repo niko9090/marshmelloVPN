@@ -108,6 +108,16 @@ public static class PlanciaText
         : result.PcNotFound ? $"Ora usi l'account «{newUser}». Questo PC non l'ho trovato nella rete di {oldUser}: se c'era, toglilo da lì."
         : $"Fatto: ora usi l'account «{newUser}».";
 
+    /// <summary>Cosa dire dopo «Segui l'account di RdpManager» riuscito; come per il cambio utente, se il PC non si è riconosciuto lo si
+    /// dice, senza «Fatto».</summary>
+    public static string FollowDoneText(AccountSwitchResult result, string rdpUser, string? oldUser) =>
+        result.Moved ? $"Fatto: ora segui l'account di RdpManager («{rdpUser}») e questo PC è passato lì (il PC «{result.DeviceName}», con tutto l'indirizzo)."
+        : result.PcNotFound ? $"Ora segui l'account di RdpManager («{rdpUser}»). Questo PC non l'ho trovato nella rete di {oldUser}: se c'era, toglilo da lì."
+        : $"Fatto: ora segui l'account di RdpManager («{rdpUser}»).";
+
+    /// <summary>«Segui l'account di RdpManager» non riuscito: il motivo (già una frase intera) dice anche se il PC è stato spostato.</summary>
+    public static string FollowFailedText(string reason) => "Non sono passato all'account di RdpManager. " + reason;
+
     /// <summary>Come appare l'account in alto nella plancia: riquadro di accesso al posto dell'elenco, oppure il pulsante col menu.</summary>
     /// <param name="Notice">Cosa dire sopra i campi dell'accesso.</param>
     /// <param name="AccountText">Testo del pulsante dell'account (vuoto se c'è il riquadro di accesso).</param>

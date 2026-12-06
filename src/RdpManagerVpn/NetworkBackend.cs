@@ -312,15 +312,33 @@ internal sealed class NetworkBackend
     public bool CanFollowRdpManager =>
         Account.Source == VpnAccountSource.Own && SyncState.Load(_rdpManagerState) is { SignedIn: true, ServerUrl.Length: > 0 };
 
-    /// <summary>«Segui l'account di RdpManager»: <c>account.sync</c> diventa <c>account-precedente.sync</c> e da lì in poi vale l'account di RdpManager.</summary>
-    public void FollowRdpManager()
+    /// <summary>
+    /// «Segui l'account di RdpManager»: il PC passa davvero all'account di RdpManager, come in un cambio utente
+    /// (<see cref="AccountSwitch.FollowRdpManagerAsync"/>): accesso con la password salvata da RdpManager, spostamento del PC
+    /// dall'account proprio col suo segreto, e solo dopo <c>account.sync</c> diventa <c>account-precedente.sync</c>. Se lo
+    /// spostamento non riesce non cambia niente e l'eccezione dice perché.
+    /// </summary>
+    public async Task<AccountSwitchResult> FollowRdpManagerAsync(CancellationToken ct = default)
     {
         if (!CanFollowRdpManager)
-            return;
-        var previous = Path.Combine(_workFolder, AccountSwitch.PreviousFileName);
-        File.Move(OwnStatePath, previous, overwrite: true);
+            throw new InvalidOperationException("Su questo PC non c'è un account di RdpManager da seguire.");
+        var current = Account;
+        // una password già rifiutata in questa sessione conta come cambiata anche se non è ancora segnata nel file
+        if (_session.IsStopped && !current.State.PasswordChanged && !current.State.CredentialsRejected)
+            current = current with { State = CopyRejected(current.State) };
+        AccountSwitchResult result;
+        try
+        {
+            result = await AccountSwitch.FollowRdpManagerAsync(current, SyncState.Load(_rdpManagerState), SwitchAddress(), OwnStatePath,
+                _handler, ct);
+        }
+        catch (PasswordChangedException)
+        {
+            throw new PasswordChangedException(PlanciaText.CannotSwitchMessage(current.Username));
+        }
         _session = NewSession();
         _deviceName = null;
+        return result;
     }
 
     private static bool SameUser(VpnAccount current, string url, string username)
