@@ -14,12 +14,17 @@ di quel repository. marshmelloVPN usa solo questa parte:
 |---|---|---|
 | `POST /v1/register` `{"username","password":"<segretoAccesso>","registrationCode"}` | crea l'account del PC (`pc-<nome>`) o quello del file | `SyncHttp.RegisterAsync` |
 | `POST /v1/login` `{"username","password":"<segretoAccesso>","deviceName"}` → `{"token"}` | accesso; il token si salva cifrato (DPAPI) | `SyncHttp.LoginAsync` |
+| `POST /v1/account/password` (Bearer) `{"currentSecret","newSecret"}` | «Cambia password…» e «Scegli la tua password»; senza documento: con le connessioni di RdpManager risponde `409 document_required` | `SyncHttp.ChangePasswordAsync` |
+| `POST /v1/vpn/devices/<nome>/sposta` (Bearer del **nuovo** account) `{"fromUsername","fromSecret"}` → `{"name"}` | «Cambia utente…»: il PC passa al nuovo account (stessa chiave e indirizzo); `fromSecret` è il segreto derivato del vecchio account, mai la password | `SyncHttp.MoveDeviceAsync` |
 | `POST /v1/logout` (Bearer) | uscita dall'account | `SyncHttp.LogoutAsync` |
 | `POST /v1/vpn/devices` (Bearer) `{"name","publicKey"}` → `{"name","address","serverPublicKey","endpoint","allowedIPs","dns","persistentKeepalive","lanEndpoint"}` | registrazione del PC nella VPN: al server va solo la chiave **pubblica** | `SyncHttp.RequestVpnDeviceAsync` |
 
 - Errori: corpo JSON `{"error":"<codice>","message":"..."}`; il client decide sempre sul **codice** (`account_exists`,
   `registration_disabled`, `invalid_registration_code`, `invalid_credentials`, `unauthorized`, `vpn_disabled`...).
   `401 unauthorized` su `/v1/vpn/devices` = token scaduto: il client rifà il login una volta e riprova.
+  Codici nuovi: `password_changed` (401: la password è cambiata altrove; il client smette di rifare il login e chiede di
+  accedere di nuovo), `same_password` (400), `document_required` (409), `name_taken` (409) e `same_account` (400). Il login
+  risponde anche `mustChangePassword` (accesso con la provvisoria dell'amministratore: si apre «Scegli la tua password»).
 - Il segreto di accesso si ricava dalla password con PBKDF2-SHA256 (600 000 iterazioni, sale
   `SHA256("rdpm-sync/v1/salt/" + utente minuscolo)`) e HKDF (`info = "rdpm-sync/v1/auth"`): vedi
   `src/MarshmelloVpn.Core/SyncCrypto.cs` e la sezione 2 del contratto del server (vettori di prova). La password non lascia il PC.

@@ -74,8 +74,17 @@ internal sealed class PlanciaForm : Form
     private readonly Button _updateButton = new() { Text = "Installa adesso", AutoSize = true, Anchor = AnchorStyles.Right };
     private string _updateBarState = "";
 
-    private readonly Label _account = new() { AutoSize = true, ForeColor = Muted, Anchor = AnchorStyles.Left };
-    private readonly LinkLabel _signIn = new() { AutoSize = true, Anchor = AnchorStyles.Left, LinkColor = Accent, ActiveLinkColor = Accent };
+    private readonly Button _accountButton = new()
+    {
+        AutoSize = true, Anchor = AnchorStyles.Left, FlatStyle = FlatStyle.Flat, ForeColor = Accent, Cursor = Cursors.Hand, Margin = Padding.Empty,
+    };
+    private readonly ContextMenuStrip _accountMenu = new();
+    private readonly SignInPanel _accountPanel = new() { Dock = DockStyle.Fill, Visible = false };
+
+    // per le prove
+    internal SignInPanel AccountPanel => _accountPanel;
+    internal Button AccountButton => _accountButton;
+    internal ContextMenuStrip AccountMenu => _accountMenu;
 
     private readonly TextBox _search = new() { PlaceholderText = "Cerca per nome, indirizzo o account", Width = 300, Anchor = AnchorStyles.Left };
     private readonly Label _summary = new() { AutoSize = true, ForeColor = Muted, Anchor = AnchorStyles.Left };
@@ -170,7 +179,7 @@ internal sealed class PlanciaForm : Form
         // ── la rete ──
         var networkTitle = new Label { AutoSize = true, Text = "PC nella rete", Font = new Font("Segoe UI Semibold", 13f), Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 12, 0) };
         var accountRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Left, Margin = Padding.Empty };
-        accountRow.Controls.AddRange([_account, _signIn]);
+        accountRow.Controls.Add(_accountButton);
         var top = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4, Padding = new Padding(16, 14, 16, 6) };
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -195,6 +204,7 @@ internal sealed class PlanciaForm : Form
         var listBorder = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(1) };
         listBorder.Controls.Add(_list);
         listBorder.Controls.Add(_message);
+        listBorder.Controls.Add(_accountPanel);
         listHost.Controls.Add(listBorder);
 
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = Padding.Empty };
@@ -294,7 +304,16 @@ internal sealed class PlanciaForm : Form
         };
         _updateNews.LinkClicked += (_, _) => OpenUrl($"{AppInfo.ReleasesUrl}/tag/v{AppInfo.VersionText}");
         _refresh.Click += async (_, _) => await LoadDevicesAsync(userAsked: true);
-        _signIn.LinkClicked += async (_, _) => await SignInAsync();
+        _accountButton.FlatAppearance.BorderSize = 0;
+        _accountButton.Click += (_, _) => _accountMenu.Show(_accountButton, new Point(0, _accountButton.Height));
+        _accountPanel.SignInClicked += async (_, _) => await PanelSignInAsync();
+        _accountPanel.RegisterClicked += async (_, _) => await RegisterAsync(_accountPanel.Server, _accountPanel.User);
+        Shown += async (_, _) =>
+        {
+            // accesso con la password provvisoria rimasto a metà (finestra chiusa): si riprende da qui
+            if (_net.Account.Source == VpnAccountSource.Own && _net.Account.State.MustChangePassword && !_net.IsStopped)
+                ChoosePassword();
+        };
         _search.TextChanged += (_, _) => FillList();
         _list.SelectedIndexChanged += (_, _) => UpdateActions();
         _list.DoubleClick += (_, _) => { if (_rdp.Enabled) OpenRemoteDesktop(); };
@@ -362,9 +381,38 @@ internal sealed class PlanciaForm : Form
 
         RefreshUpdateBar();
 
+        RefreshAccount();
+    }
+
+    /// <summary>Senza account (o con la password cambiata) il riquadro di accesso prende il posto dell'elenco; con l'account
+    /// c'è il pulsante col nome e il suo menu.</summary>
+    private void RefreshAccount()
+    {
         var account = _net.Account;
-        _account.Text = account.Description;
-        _signIn.Text = account.SignedIn ? "Cambia account…" : "Accedi…";
+        var view = PlanciaText.AccountView(account, _net.IsStopped);
+        _accountButton.Text = view.AccountText;
+        _accountButton.Visible = !view.ShowSignIn;
+        if (!_accountMenu.Items.Cast<ToolStripItem>().Select(i => i.Text).SequenceEqual(view.MenuItems))
+        {
+            _accountMenu.Items.Clear();
+            foreach (var item in view.MenuItems)
+                _accountMenu.Items.Add(item, null, (_, _) => OnAccountMenu(item));
+        }
+        if (view.ShowSignIn)
+        {
+            _accountPanel.Notice = view.Notice;
+            if (_accountPanel.Server.Length == 0)
+                _accountPanel.Server = account.ServerUrl.Length > 0 ? account.ServerUrl : _host.ServerGuess;
+            if (_accountPanel.User.Length == 0)
+                _accountPanel.User = account.Username;
+            _message.Visible = false;
+            _accountPanel.Visible = true;
+            _accountPanel.BringToFront();
+        }
+        else
+        {
+            _accountPanel.Visible = false;
+        }
     }
 
     /// <summary>
@@ -437,16 +485,16 @@ internal sealed class PlanciaForm : Form
 
     // ── la rete ──
 
-    private async Task LoadDevicesAsync(bool userAsked)
+    internal async Task LoadDevicesAsync(bool userAsked)
     {
         if (_loading || IsDisposed)
             return;
         _net.Reload();
         RefreshHeader();
-        if (!_net.Account.SignedIn)
+        if (!_net.Account.SignedIn || _net.IsStopped)
         {
             _rows = [];
-            ShowMessage("Per vedere i PC della rete e scambiare file serve l'accesso all'account del server.\n\nPremi «Accedi…» in alto (è lo stesso account di RdpManager).");
+            _list.Items.Clear();
             _summary.Text = "";
             UpdateActions();
             return;
@@ -471,6 +519,14 @@ internal sealed class PlanciaForm : Form
         }
         catch (OperationCanceledException) when (_closing.IsCancellationRequested)
         {
+        }
+        catch (PasswordChangedException ex)
+        {
+            // al posto dell'elenco c'è il riquadro di accesso (RefreshHeader sotto); l'icona ha già avvisato con un fumetto
+            _rows = [];
+            _list.Items.Clear();
+            SetStatus(ex.Message);
+            RefreshHeader();
         }
         catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException or HttpRequestException)
         {
@@ -860,15 +916,95 @@ internal sealed class PlanciaForm : Form
             SetStatus($"{sent} file inviati a {row.Name}: il PC deve accettarli.");
     }
 
-    private async Task SignInAsync()
+    // ── account ──
+
+    private AccountSwitchResult? _lastSwitch;
+
+    private Task SwitchAsync(string server, string user, string password, string? code, CancellationToken ct) =>
+        Task.Run(async () => _lastSwitch = await _net.SwitchUserAsync(server, user, password, code, ct), ct);
+
+    /// <summary>Dopo un accesso, un cambio utente o una registrazione: nuova intestazione, eventuale scelta della password, elenco.</summary>
+    private async Task AfterAccountChangeAsync()
     {
-        using var form = new SignInForm(_net.Account.ServerUrl.Length > 0 ? _net.Account.ServerUrl : _host.ServerGuess,
-            _net.Account.Username, _net.SignInAsync);
+        var result = _lastSwitch;
+        _accountPanel.Error = "";
+        _accountPanel.ClearPassword();
+        RefreshHeader();
+        if (result is { Moved: true })
+            SetStatus($"Fatto: questo PC ora è dell'account «{_net.Account.Username}» (il PC «{result.DeviceName}» è passato con tutto l'indirizzo).");
+        else if (_net.Account.SignedIn)
+            SetStatus($"Fatto: ora usi l'account «{_net.Account.Username}».");
+        if (result is { MustChangePassword: true })
+            ChoosePassword();
+        await LoadDevicesAsync(userAsked: true);
+    }
+
+    private async Task PanelSignInAsync()
+    {
+        _accountPanel.Error = "";
+        _accountPanel.SetBusy(true);
+        try
+        {
+            await SwitchAsync(_accountPanel.Server, _accountPanel.User, _accountPanel.Password, null, _closing.Token);
+        }
+        catch (Exception ex) when (AccountErrors.IsExpected(ex))
+        {
+            _accountPanel.Error = AccountErrors.Text(ex);
+            return;
+        }
+        finally
+        {
+            if (!IsDisposed)
+                _accountPanel.SetBusy(false);
+        }
+        await AfterAccountChangeAsync();
+    }
+
+    private async Task RegisterAsync(string server, string user)
+    {
+        using var form = new SignInForm(AccountDialogMode.Register, server.Length > 0 ? server : _host.ServerGuess, user, SwitchAsync);
+        if (form.ShowDialog(this) == DialogResult.OK)
+            await AfterAccountChangeAsync();
+    }
+
+    private void OnAccountMenu(string item)
+    {
+        if (item == PlanciaText.AccountMenuItems[0])
+            _ = SwitchUserDialogAsync();
+        else
+            _ = ChangePasswordDialogAsync();
+    }
+
+    private async Task SwitchUserDialogAsync()
+    {
+        using var form = new SignInForm(AccountDialogMode.SwitchUser,
+            _net.Account.ServerUrl.Length > 0 ? _net.Account.ServerUrl : _host.ServerGuess, "", SwitchAsync);
+        if (form.ShowDialog(this) == DialogResult.OK)
+            await AfterAccountChangeAsync();
+    }
+
+    private async Task ChangePasswordDialogAsync()
+    {
+        if (_net.Account.Source == VpnAccountSource.RdpManager)
+        {
+            // il suo file qui si legge soltanto: la password si cambia da RdpManager
+            MessageBox.Show(this, PlanciaText.ChangePasswordFromRdpManager, "Cambia password", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        using var form = new ChangePasswordForm(false, (current, next, ct) => Task.Run(() => _net.ChangePasswordAsync(current, next, ct), ct));
         if (form.ShowDialog(this) == DialogResult.OK)
         {
-            RefreshHeader();
+            SetStatus("Password cambiata. Gli altri PC dell'account devono accedere con quella nuova.");
             await LoadDevicesAsync(userAsked: true);
         }
+    }
+
+    /// <summary>«Scegli la tua password»: dopo l'accesso con la provvisoria data dall'amministratore.</summary>
+    private void ChoosePassword()
+    {
+        using var form = new ChangePasswordForm(true, (current, next, ct) => Task.Run(() => _net.ChangePasswordAsync(current, next, ct), ct));
+        if (form.ShowDialog(this) == DialogResult.OK)
+            SetStatus("Password scelta: da ora vale solo la tua.");
     }
 
     // ── barra in basso ──

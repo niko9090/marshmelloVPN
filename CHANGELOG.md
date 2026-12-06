@@ -1,5 +1,28 @@
 # Novità di marshmelloVPN
 
+## 2.3.0
+
+**Accesso, cambio utente e cambio password nella plancia**
+- Senza un account la plancia mostra, al posto dell'elenco, un riquadro con server, utente e password: «Accedi» entra,
+  «Registrati…» crea un account nuovo (serve il codice di registrazione dato dall'amministratore). Prima bastava il file
+  di configurazione o RdpManager.
+- Il nome dell'account in alto è un pulsante con un menu: «Cambia utente…» e «Cambia password…». Non c'è «Esci»: un PC
+  senza account non potrebbe più rinnovare la sua registrazione, quindi si cambia utente e non si resta senza.
+- **Cambia utente**: il PC passa al nuovo account (file e testi di quell'utente arrivano qui e nella plancia il PC risulta
+  suo). La VPN non si spegne e tiene indirizzo e chiave, anche se è spenta in quel momento. Se il nome è già preso o
+  qualcosa non va, non cambia niente e lo dice; l'account di prima resta salvato in `account-precedente.sync`.
+- **Cambia password**: password attuale, nuova e ripetuta; dopo il cambio gli altri PC devono accedere con quella nuova.
+  Con l'account di RdpManager la password si cambia da RdpManager («Account e sincronizzazione»: il suo file qui si legge
+  soltanto), e lo stesso vale per un account che ha le connessioni di RdpManager.
+- **Password provvisoria**: se l'amministratore ha reimpostato la password dal sito del server, dopo l'accesso si apre
+  «Scegli la tua password»; chiudendo la finestra si riprende alla prossima apertura della plancia.
+- **Password cambiata su un altro PC**: l'icona smette di riprovare l'accesso con la password vecchia (ogni tentativo
+  sbagliato conta nei limiti del server), avvisa con un fumetto una volta sola e la plancia mostra il riquadro di accesso
+  con «La password è cambiata: accedi con quella nuova». Accedendo di nuovo con lo stesso utente tutto riparte da solo, e
+  così anche quando si rifà l'accesso in RdpManager. Se la password salvata non vale più non si può passare a un altro
+  account (il PC non si potrebbe spostare): si accede prima con quella nuova, poi si cambia utente.
+- Serve il server 1.2.0 o più nuovo (RdpManager 1.23.0 sui PC che lo usano).
+
 ## 2.2.2
 
 **L'aggiornamento installa sempre l'ultima versione**

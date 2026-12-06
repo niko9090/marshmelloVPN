@@ -1,6 +1,10 @@
 using System.Net;
 using System.Text.Json;
+using System.Reflection;
+using System.Windows.Forms;
 using MarshmelloVpn.Core;
+using MarshmelloVpn.Tunnel;
+using RdpManagerVpn;
 
 namespace MarshmelloVpn.Tests;
 
@@ -288,5 +292,316 @@ public sealed class AccountTests : IDisposable
         Assert.Equal("password-nuova-lunga", pw);
         Assert.False(saved.MustChangePassword);
         Assert.False(saved.PasswordChanged);
+    }
+
+    // ───────────── plancia (2.3.0): accesso, menu dell'account, password cambiata ─────────────
+
+    private NetworkBackend NewBackend(FakeHandler? handler = null, Func<SyncState, string, CancellationToken, Task<string>>? login = null,
+        string profileAddress = "10.66.0.5") =>
+        new(() => "", Path.Combine(_dir, "RdpManagerVPN"), Path.Combine(_dir, "Roaming"), () => profileAddress, handler, login);
+
+    private sealed class FakeHost(NetworkBackend net, string folder) : IPlanciaHost
+    {
+        public string StatusText => "Non connesso";
+        public MarshmallowMood Mood => MarshmallowMood.Triste;
+        public VpnStatus? Details => null;
+        public string MyAddress => "";
+        public bool IsOn => false;
+        public bool CanToggle => false;
+        public void ToggleConnection() { }
+        public ReleaseInfo? AvailableUpdate => null;
+        public bool UpdateInProgress => false;
+        public UpdateStep? UpdateProgress => null;
+        public bool JustUpdated => false;
+        public void DismissJustUpdated() { }
+        public void InstallUpdate() { }
+        public void CheckForUpdatesIfStale() { }
+        public string ServerGuess => "https://sync.example.com:8443";
+        public NetworkWatcher Watcher { get; } = new(net, Path.Combine(folder, "nomi.txt"), folder);
+        public bool ExitWanted => false;
+        public VpnExitState ExitState => VpnExitState.Spenta;
+        public void SetExit(bool on) { }
+        public event EventHandler? Changed { add { } remove { } }
+    }
+
+    private PlanciaForm NewPlancia(NetworkBackend net) => new(new FakeHost(net, _dir), net) { Size = new Size(1000, 660) };
+
+    private static IEnumerable<Control> All(Control root) =>
+        root.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(All(c)));
+
+    private static readonly MethodInfo GetState = typeof(Control).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
+        .Single(m => m.Name == "GetState" && m.GetParameters() is [{ ParameterType.IsEnum: true }]);
+
+    /// <summary>Visibile per scelta del programma (Control.Visible è falso finché la finestra non è mostrata).</summary>
+    private static bool Wanted(Control c) => (bool)GetState.Invoke(c, [Enum.ToObject(GetState.GetParameters()[0].ParameterType, 0x2)])!;
+
+    private static bool ReallyVisible(Control c)
+    {
+        for (Control? x = c; x is not null; x = x.Parent)
+            if (!Wanted(x) && x is not Form)
+                return false;
+        return true;
+    }
+
+    private static void AssertDrawsWithoutOverlap(Control root)
+    {
+        _ = root.Handle;
+        foreach (var c in All(root).Reverse()) // senza il ciclo dei messaggi i ricalcoli rimandati si fanno a mano, dal basso
+            c.PerformLayout();
+        root.PerformLayout();
+        if (root is Form { AutoSize: true } form) // la finestra si adatta da sola quando gira il ciclo dei messaggi: qui si fa a mano
+            form.ClientSize = new Size(form.Controls.Cast<Control>().Max(c => c.Left + c.PreferredSize.Width),
+                form.Controls.Cast<Control>().Max(c => c.Top + c.PreferredSize.Height));
+        root.PerformLayout();
+        foreach (var parent in new[] { root }.Concat(All(root)).Where(c => c.Controls.Count > 0))
+        {
+            var kids = parent.Controls.Cast<Control>().Where(ReallyVisible).ToList();
+            for (int i = 0; i < kids.Count; i++)
+            {
+                var inside = new Rectangle(Point.Empty, parent.ClientSize);
+                Assert.True(inside.Contains(kids[i].Bounds), $"«{kids[i].Text}» ({kids[i].GetType().Name}) esce da «{parent.GetType().Name}»: {kids[i].Bounds} in {inside}");
+                for (int j = i + 1; j < kids.Count; j++)
+                    Assert.False(kids[i].Bounds.IntersectsWith(kids[j].Bounds),
+                        $"«{kids[i].Text}» ({kids[i].Bounds}) si sovrappone a «{kids[j].Text}» ({kids[j].Bounds}) in {parent.GetType().Name}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Senza_account_la_plancia_mostra_l_accesso()
+    {
+        using var form = NewPlancia(NewBackend());
+
+        Assert.True(Wanted(form.AccountPanel));
+        Assert.False(Wanted(form.AccountButton));
+        var texts = All(form.AccountPanel).Select(c => c.Text).ToList();
+        Assert.Contains("Server", texts);
+        Assert.Contains("Utente", texts);
+        Assert.Contains("Password", texts);
+        Assert.Contains("Accedi", texts);
+        Assert.Contains("Registrati…", texts);
+        Assert.Equal(3, All(form.AccountPanel).OfType<TextBox>().Count());
+        Assert.Equal("https://sync.example.com:8443", form.AccountPanel.Server);
+        var view = PlanciaText.AccountView(new VpnAccount(VpnAccountSource.None, new SyncState()), passwordChanged: false);
+        Assert.True(view.ShowSignIn);
+        Assert.Empty(view.MenuItems);
+    }
+
+    [Fact]
+    public void Il_menu_dell_account_non_ha_Esci()
+    {
+        State("mario").Save(OwnPath);
+        using var form = NewPlancia(NewBackend());
+
+        Assert.False(Wanted(form.AccountPanel));
+        Assert.True(Wanted(form.AccountButton));
+        Assert.Equal(["Cambia utente…", "Cambia password…"], form.AccountMenu.Items.Cast<ToolStripItem>().Select(i => i.Text).ToArray());
+        Assert.DoesNotContain(form.AccountMenu.Items.Cast<ToolStripItem>(), i => i.Text.Contains("Esci", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("mario", form.AccountButton.Text);
+        Assert.Equal(["Cambia utente…", "Cambia password…"], PlanciaText.AccountView(VpnAccount.Resolve(OwnPath, RdpPath), false).MenuItems);
+    }
+
+    [Fact]
+    public async Task Password_cambiata_mostra_l_accesso_con_il_messaggio()
+    {
+        var st = State("mario", token: null);
+        st.PasswordChanged = true;
+        st.Save(OwnPath);
+        using var form = NewPlancia(NewBackend());
+
+        await form.LoadDevicesAsync(userAsked: false); // la sessione ferma risponde subito, senza rete
+
+        Assert.True(Wanted(form.AccountPanel));
+        Assert.Contains("La password è cambiata: accedi con quella nuova", form.AccountPanel.Notice);
+        Assert.Equal("mario", form.AccountPanel.User);
+        Assert.False(Wanted(form.AccountButton));
+    }
+
+    [Fact]
+    public void Il_messaggio_di_password_cambiata_nomina_RdpManager_se_l_account_e_il_suo()
+    {
+        State("niko").Save(RdpPath);
+        var view = PlanciaText.AccountView(VpnAccount.Resolve(OwnPath, RdpPath), passwordChanged: true);
+        Assert.True(view.ShowSignIn);
+        Assert.StartsWith("La password è cambiata: accedi con quella nuova", view.Notice);
+        Assert.Contains("RdpManager", view.Notice);
+    }
+
+    [Fact]
+    public async Task Il_fumetto_della_password_cambiata_parte_una_volta_sola()
+    {
+        var st = State("niko", token: null);
+        st.PasswordChanged = true;
+        st.Save(RdpPath);
+        var net = NewBackend();
+        var messages = new List<string>();
+        net.PasswordStopped += messages.Add;
+
+        for (int i = 0; i < 3; i++)
+            await Assert.ThrowsAsync<PasswordChangedException>(() => net.GetDevicesAsync());
+
+        Assert.Single(messages);
+        Assert.Equal(PasswordChangedException.RdpManagerMessage, messages[0]);
+    }
+
+    [Fact]
+    public async Task Sessione_ferma_riparte_quando_RdpManager_rifa_l_accesso()
+    {
+        var st = State("niko", token: null);
+        st.PasswordChanged = true;
+        st.Save(RdpPath);
+        int logins = 0;
+        var handler = Server("niko");
+        var net = NewBackend(handler, (_, _, _) => { logins++; return Task.FromResult("tok-rdp"); });
+        await Assert.ThrowsAsync<PasswordChangedException>(() => net.GetDevicesAsync());
+        net.Reload(); // il file di RdpManager non è cambiato: resta ferma, senza nuovi tentativi
+        await Assert.ThrowsAsync<PasswordChangedException>(() => net.GetDevicesAsync());
+        Assert.Equal(0, logins);
+
+        State("niko", token: null).Save(RdpPath); // l'utente ha rifatto l'accesso in RdpManager: segni a posto
+        net.Reload();
+        var devices = await net.GetDevicesAsync();
+
+        Assert.NotEmpty(devices);
+        Assert.Equal(1, logins);
+        await net.GetDevicesAsync();
+        Assert.Equal(1, logins);
+    }
+
+    [Fact]
+    public async Task Sessione_ferma_riparte_dopo_l_accesso_con_lo_stesso_utente()
+    {
+        var st = State("mario", token: null);
+        st.PasswordChanged = true;
+        st.Save(OwnPath);
+        int logins = 0;
+        var handler = Server("mario");
+        var net = NewBackend(handler, (_, _, _) => { logins++; return Task.FromResult("tok-auto"); });
+        await Assert.ThrowsAsync<PasswordChangedException>(() => net.GetDevicesAsync());
+
+        var result = await net.SwitchUserAsync(Url, "mario", "password-nuova");
+        Assert.False(result.Moved);
+        await net.GetDevicesAsync();
+
+        Assert.Equal(0, logins); // il token dell'accesso appena fatto basta
+        Assert.DoesNotContain(handler.Requests, r => r.Path.EndsWith("/sposta"));
+        var saved = SyncState.Load(OwnPath);
+        Assert.False(saved.PasswordChanged);
+        Assert.False(saved.CredentialsRejected);
+    }
+
+    [Fact]
+    public async Task Cambio_utente_con_la_password_salvata_cambiata_non_sposta_e_lo_dice()
+    {
+        var st = State("vecchio");
+        st.PasswordChanged = true;
+        st.Save(OwnPath);
+        var before = File.ReadAllBytes(OwnPath);
+        var handler = Server("vecchio");
+        var net = NewBackend(handler);
+
+        var ex = await Assert.ThrowsAsync<PasswordChangedException>(() => net.SwitchUserAsync(Url, "nuovo", "password-di-nuovo"));
+
+        Assert.Equal("La password di vecchio è cambiata: accedi prima con quella nuova (stesso utente), poi potrai passare a un altro account.", ex.Message);
+        Assert.DoesNotContain(handler.Requests, r => r.Path.EndsWith("/sposta"));
+        Assert.Equal(before, File.ReadAllBytes(OwnPath));
+        Assert.False(File.Exists(PreviousPath));
+    }
+
+    [Fact]
+    public async Task Cambio_utente_usa_l_indirizzo_del_profilo_anche_con_la_VPN_spenta()
+    {
+        State("vecchio").Save(OwnPath);
+        var handler = Server("vecchio");
+        var net = NewBackend(handler, profileAddress: "10.66.0.5/32"); // l'interfaccia viva non c'è: myAddress è vuoto
+
+        var result = await net.SwitchUserAsync(Url, "nuovo", "password-di-nuovo");
+
+        Assert.True(result.Moved);
+        Assert.Equal("nuovo", net.Account.Username);
+        Assert.Contains(handler.Requests, r => r.Path.EndsWith("/sposta"));
+    }
+
+    [Fact]
+    public async Task Cambio_utente_senza_profilo_non_ha_niente_da_spostare()
+    {
+        State("vecchio").Save(OwnPath);
+        var handler = Server("vecchio");
+        var net = NewBackend(handler, profileAddress: "");
+
+        var result = await net.SwitchUserAsync(Url, "nuovo", "password-di-nuovo");
+
+        Assert.False(result.Moved);
+        Assert.Equal("nuovo", SyncState.Load(OwnPath).Username);
+    }
+
+    [Fact]
+    public async Task Cambio_password_con_account_di_RdpManager_non_chiama_il_server()
+    {
+        State("niko").Save(RdpPath);
+        var handler = Server("niko");
+        var net = NewBackend(handler);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => net.ChangePasswordAsync("password-di-niko", "password-nuova-lunga"));
+
+        Assert.Contains("RdpManager", ex.Message);
+        Assert.Contains("Account e sincronizzazione", ex.Message);
+        Assert.Empty(handler.Requests);
+        Assert.Contains("RdpManager", PlanciaText.ChangePasswordFromRdpManager);
+    }
+
+    [Fact]
+    public async Task Cambio_password_dalla_plancia_riapre_la_sessione_con_la_password_nuova()
+    {
+        State("mario").Save(OwnPath);
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            var p when p.EndsWith("/v1/login") => Json(HttpStatusCode.OK, """{"token":"tok-login","mustChangePassword":true}"""),
+            var p when p.EndsWith("/v1/account/password") => Json(HttpStatusCode.OK, """{"etag":null,"generation":2}"""),
+            var p when p.EndsWith("/v1/vpn/overview") => Json(HttpStatusCode.OK, """{"devices":[{"name":"STUDIO","address":"10.66.0.5","connected":true,"owner":"mario"}]}"""),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        var net = NewBackend(handler);
+
+        await net.ChangePasswordAsync(null, "password-nuova-lunga"); // «Scegli la tua password»: l'attuale è quella salvata
+        await net.GetDevicesAsync();
+
+        var saved = SyncState.Load(OwnPath);
+        Assert.False(saved.MustChangePassword);
+        Assert.True(PasswordProtector.TryUnprotect(saved.ProtectedPassword, out var pw));
+        Assert.Equal("password-nuova-lunga", pw);
+    }
+
+    [Fact]
+    public void I_dialoghi_nuovi_si_disegnano_senza_sovrapposizioni()
+    {
+        Task Noop(string a, string b, string c, string? d, CancellationToken e) => Task.CompletedTask;
+        Task NoopPw(string? a, string b, CancellationToken c) => Task.CompletedTask;
+        foreach (var mode in Enum.GetValues<AccountDialogMode>())
+        {
+            using var form = new SignInForm(mode, "https://sync.example.com:8443", "mario", Noop);
+            AssertDrawsWithoutOverlap(form);
+            form.ShowRegister(true);
+            AssertDrawsWithoutOverlap(form);
+        }
+        foreach (var mustChoose in new[] { false, true })
+        {
+            using var form = new ChangePasswordForm(mustChoose, NoopPw);
+            AssertDrawsWithoutOverlap(form);
+        }
+        using var panel = new SignInPanel { Size = new Size(900, 420), Notice = PlanciaText.SignInNotice }; // misure fisse: vale su ogni schermo
+        AssertDrawsWithoutOverlap(panel);
+    }
+
+    [Fact]
+    public void Scegli_la_tua_password_non_chiede_quella_attuale()
+    {
+        using var choose = new ChangePasswordForm(true, (_, _, _) => Task.CompletedTask);
+        using var change = new ChangePasswordForm(false, (_, _, _) => Task.CompletedTask);
+
+        Assert.Equal("Scegli la tua password", choose.Text);
+        Assert.Equal(2, All(choose).OfType<TextBox>().Count());
+        Assert.Equal("Cambia password", change.Text);
+        Assert.Equal(3, All(change).OfType<TextBox>().Count());
     }
 }

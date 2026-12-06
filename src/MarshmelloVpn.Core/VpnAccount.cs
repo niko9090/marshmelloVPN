@@ -90,6 +90,9 @@ public sealed class VpnAccountSession
 
     public VpnAccount Account { get; }
 
+    /// <summary>La password salvata non vale più: la sessione non fa più accessi e rilancia <see cref="PasswordChangedException"/>.</summary>
+    public bool IsStopped => _stopped is not null;
+
     /// <exception cref="InvalidOperationException">Nessun account, o password salvata illeggibile.</exception>
     /// <exception cref="PasswordChangedException">La password salvata non vale più: niente più accessi automatici.</exception>
     /// <exception cref="SyncServerException">Rifiutato dal server (anche dopo il nuovo accesso).</exception>

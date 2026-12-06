@@ -43,6 +43,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private VpnStatus? _lastDetails;
     private string _lastText = "Non connesso";
     private string _myAddress = "";
+    private string _profileAddress = "";
     private string _serverGuess = "";
     private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 60_000 };
     private readonly HttpClient _http = new();
@@ -62,7 +63,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     public TrayApp(string programData, string exePath, TrayStart start = TrayStart.OpenPlancia)
     {
         _invoker.CreateControl(); // per tornare sul thread dell'interfaccia dal segnale «apri la plancia»
-        _net = new NetworkBackend(() => _myAddress);
+        _net = new NetworkBackend(() => _myAddress, profileAddress: () => _profileAddress);
         _incoming = new IncomingFilesCoordinator(
             () => _net.Account.SignedIn && !_net.RdpManagerHandlesIncomingFiles(),
             ct => _net.ListIncomingAsync(ct),
@@ -76,6 +77,8 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
                 using var form = new TextMessageForm(VpnTextMessage.Title(file), content);
                 form.ShowDialog();
             });
+        // la password salvata non vale più: un fumetto una volta sola; la plancia, aperta, mostra il riquadro di accesso
+        _net.PasswordStopped += text => { if (!_invoker.IsDisposed) _invoker.BeginInvoke(() => ShowBalloon(text, ShowPlancia, ToolTipIcon.Warning)); };
         _watcher = new NetworkWatcher(_net, ClientPaths.Names(programData), ClientConfigApplier.DefaultWorkFolder());
         _watcher.PresenceChanged += changes =>
         {
@@ -214,6 +217,8 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             _myAddress = adapterIp;
         else if (profile.IpAddress.Length > 0)
             _myAddress = profile.IpAddress;
+        if (profile.IpAddress.Length > 0)
+            _profileAddress = profile.IpAddress; // anche con la VPN spenta: serve al cambio utente per spostare il PC
         _serverGuess = SignInForm.GuessServer(profile.Config?.Endpoint);
 
         _exitItem.Text = PlanciaText.ExitMenuText(ExitState);

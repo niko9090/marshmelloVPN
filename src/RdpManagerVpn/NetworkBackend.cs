@@ -12,42 +12,92 @@ internal sealed class NetworkBackend
     private readonly string _workFolder;
     private readonly string _rdpManagerState;
     private readonly Func<string> _myAddress;
+    private readonly Func<string> _profileAddress;
+    private readonly HttpMessageHandler? _handler;
+    private readonly Func<SyncState, string, CancellationToken, Task<string>>? _login;
     private VpnAccountSession _session;
     private string? _deviceName;
+    private bool _stoppedNotified;
+    private bool _bornStopped;
 
     /// <param name="myAddress">Indirizzo VPN di questo PC (dal profilo): serve a riconoscersi nell'elenco.</param>
-    public NetworkBackend(Func<string> myAddress, string? workFolder = null, string? appDataFolder = null)
+    /// <param name="profileAddress">Indirizzo del PC nel profilo VPN salvato (anche con la VPN spenta): serve a spostare il PC nel cambio utente.</param>
+    /// <param name="handler">Solo le prove: risposte finte al posto della rete.</param>
+    /// <param name="login">Solo le prove: accesso finto per i riaccessi automatici.</param>
+    public NetworkBackend(Func<string> myAddress, string? workFolder = null, string? appDataFolder = null,
+        Func<string>? profileAddress = null, HttpMessageHandler? handler = null,
+        Func<SyncState, string, CancellationToken, Task<string>>? login = null)
     {
         _workFolder = workFolder ?? ClientConfigApplier.DefaultWorkFolder();
         _rdpManagerState = VpnAccount.RdpManagerStatePath(appDataFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
         _myAddress = myAddress;
+        _profileAddress = profileAddress ?? (() => "");
+        _handler = handler;
+        _login = login;
         _session = NewSession();
     }
 
     private string OwnStatePath => VpnAccount.OwnStatePath(_workFolder);
 
-    private VpnAccountSession NewSession() => new(VpnAccount.Resolve(OwnStatePath, _rdpManagerState), OwnStatePath);
+    private VpnAccountSession NewSession() => NewSession(VpnAccount.Resolve(OwnStatePath, _rdpManagerState));
+
+    private VpnAccountSession NewSession(VpnAccount account)
+    {
+        _stoppedNotified = false;
+        _bornStopped = account.State.PasswordChanged || account.State.CredentialsRejected;
+        return new VpnAccountSession(account, OwnStatePath, _login);
+    }
 
     public VpnAccount Account => _session.Account;
 
     public string MyAddress => _myAddress();
 
-    /// <summary>Rilegge gli account (dopo «Accedi…», o se RdpManager ha cambiato il suo).</summary>
+    /// <summary>La password salvata non vale più: niente accessi automatici finché l'utente non accede di nuovo.</summary>
+    public bool IsStopped => _session.IsStopped;
+
+    /// <summary>La password salvata non vale più (una volta sola per sessione, con il testo per l'utente): l'icona avvisa con un fumetto.</summary>
+    public event Action<string>? PasswordStopped;
+
+    /// <summary>Le chiamate al server passano da qui: se la password non vale più si avvisa una volta e l'eccezione prosegue.</summary>
+    private async Task<T> CallAsync<T>(Func<string, CancellationToken, Task<T>> call, CancellationToken ct)
+    {
+        try
+        {
+            return await _session.CallAsync(call, ct);
+        }
+        catch (PasswordChangedException ex)
+        {
+            if (!_stoppedNotified)
+            {
+                _stoppedNotified = true;
+                PasswordStopped?.Invoke(ex.Message);
+            }
+            throw;
+        }
+    }
+
+    /// <summary>Rilegge gli account (dopo «Accedi…», o se RdpManager ha cambiato il suo). Una sessione ferma per la password
+    /// riparte da sola solo quando l'account è davvero cambiato: altro utente o server, oppure RdpManager ha rifatto l'accesso
+    /// (segni tolti o password nuova); altrimenti ogni 30 secondi si rifarebbero accessi sbagliati.</summary>
     public void Reload()
     {
         var fresh = VpnAccount.Resolve(OwnStatePath, _rdpManagerState);
-        if (fresh.Source != Account.Source || fresh.Username != Account.Username || fresh.ServerUrl != Account.ServerUrl)
+        bool changedAccount = fresh.Source != Account.Source || fresh.Username != Account.Username || fresh.ServerUrl != Account.ServerUrl;
+        bool freshStopped = fresh.State.PasswordChanged || fresh.State.CredentialsRejected;
+        bool signedInAgain = _session.IsStopped && !freshStopped
+            && (_bornStopped || fresh.State.ProtectedPassword != Account.State.ProtectedPassword || fresh.State.ProtectedToken != Account.State.ProtectedToken);
+        if (changedAccount || signedInAgain)
         {
-            _session = new VpnAccountSession(fresh, OwnStatePath);
+            _session = NewSession(fresh);
             _deviceName = null;
         }
     }
 
     public async Task<IReadOnlyList<VpnDashboardDevice>> GetDevicesAsync(CancellationToken ct = default)
     {
-        var devices = await _session.CallAsync(async (token, c) =>
+        var devices = await CallAsync(async (token, c) =>
         {
-            using var client = new VpnDashboardClient(Account.ServerUrl);
+            using var client = new VpnDashboardClient(Account.ServerUrl, _handler);
             return await client.GetDevicesAsync(token, c);
         }, ct);
         var rows = VpnDashboardModel.FromDevices(devices, DateTimeOffset.UtcNow).Rows;
@@ -59,9 +109,9 @@ internal sealed class NetworkBackend
     /// <summary>Rinomina un PC del proprio account sul server (lo vedono così tutti i PC dell'account).</summary>
     public async Task RenameDeviceAsync(string name, string newName, CancellationToken ct = default)
     {
-        await _session.CallAsync(async (token, c) =>
+        await CallAsync(async (token, c) =>
         {
-            using var client = new VpnDashboardClient(Account.ServerUrl);
+            using var client = new VpnDashboardClient(Account.ServerUrl, _handler);
             await client.RenameDeviceAsync(token, name, newName, c);
             return true;
         }, ct);
@@ -71,9 +121,9 @@ internal sealed class NetworkBackend
     /// <summary>Toglie dalla rete un PC del proprio account.</summary>
     public async Task RemoveDeviceAsync(string name, CancellationToken ct = default)
     {
-        await _session.CallAsync(async (token, c) =>
+        await CallAsync(async (token, c) =>
         {
-            using var client = new VpnDashboardClient(Account.ServerUrl);
+            using var client = new VpnDashboardClient(Account.ServerUrl, _handler);
             await client.RemoveDeviceAsync(token, name, c);
             return true;
         }, ct);
@@ -93,10 +143,10 @@ internal sealed class NetworkBackend
     public async Task SendFileAsync(string to, string path, CancellationToken ct = default)
     {
         var device = await DeviceNameAsync(ct);
-        await _session.CallAsync(async (token, c) =>
+        await CallAsync(async (token, c) =>
         {
             await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var client = new VpnFileTransferClient(Account.ServerUrl, device);
+            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
             await client.SendAsync(token, to, Path.GetFileName(path), stream, c);
             return true;
         }, ct);
@@ -107,10 +157,10 @@ internal sealed class NetworkBackend
     {
         var bytes = VpnTextMessage.Encode(text);
         var device = await DeviceNameAsync(ct);
-        await _session.CallAsync(async (token, c) =>
+        await CallAsync(async (token, c) =>
         {
             using var stream = new MemoryStream(bytes, writable: false);
-            using var client = new VpnFileTransferClient(Account.ServerUrl, device);
+            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
             await client.SendAsync(token, to, VpnTextMessage.FileName, stream, c);
             return true;
         }, ct);
@@ -144,9 +194,9 @@ internal sealed class NetworkBackend
     public async Task<IReadOnlyList<IncomingFile>> ListIncomingAsync(CancellationToken ct = default)
     {
         var device = await DeviceNameAsync(ct);
-        return await _session.CallAsync(async (token, c) =>
+        return await CallAsync(async (token, c) =>
         {
-            using var client = new VpnFileTransferClient(Account.ServerUrl, device);
+            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
             return await client.ListIncomingAsync(token, c);
         }, ct);
     }
@@ -154,9 +204,9 @@ internal sealed class NetworkBackend
     public async Task<string> AcceptAsync(IncomingFile file, string folder, CancellationToken ct = default)
     {
         var device = await DeviceNameAsync(ct);
-        return await _session.CallAsync(async (token, c) =>
+        return await CallAsync(async (token, c) =>
         {
-            using var client = new VpnFileTransferClient(Account.ServerUrl, device);
+            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
             return await client.AcceptAsync(token, file, folder, c);
         }, ct);
     }
@@ -164,20 +214,92 @@ internal sealed class NetworkBackend
     public async Task RejectAsync(IncomingFile file, CancellationToken ct = default)
     {
         var device = await DeviceNameAsync(ct);
-        await _session.CallAsync(async (token, c) =>
+        await CallAsync(async (token, c) =>
         {
-            using var client = new VpnFileTransferClient(Account.ServerUrl, device);
+            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
             await client.RejectAsync(token, file, c);
             return true;
         }, ct);
     }
 
-    /// <summary>«Accedi…»: l'account diventa quello di marshmelloVPN (salvato con DPAPI nella cartella dell'utente).</summary>
-    public async Task SignInAsync(string url, string username, string password, CancellationToken ct = default)
+    /// <summary>
+    /// «Accedi…», «Registrati…» e «Cambia utente…»: l'account diventa quello di marshmelloVPN (salvato con DPAPI nella cartella
+    /// dell'utente). Senza account, o con lo stesso utente, è un semplice accesso (anche per rimettere a posto una password
+    /// cambiata). Con un altro utente il PC passa al nuovo account (<see cref="AccountSwitch"/>): se il PC è ancora del vecchio
+    /// lo si sposta col segreto del vecchio; se la sua password salvata non vale più non si può, e si dice come rimediare.
+    /// </summary>
+    /// <param name="registrationCode">Se c'è, prima si crea l'account (poi si entra come sempre).</param>
+    public async Task<AccountSwitchResult> SwitchUserAsync(string url, string username, string password, string? registrationCode = null,
+        CancellationToken ct = default)
     {
         Directory.CreateDirectory(_workFolder);
-        using (var sync = new SyncService(OwnStatePath))
-            await sync.SignInAsync(url, username, password, ct);
+        if (registrationCode is not null)
+        {
+            using var register = new SyncService(OwnStatePath, handler: _handler);
+            await register.RegisterAsync(url, username, password, registrationCode, ct);
+        }
+        var current = Account;
+        AccountSwitchResult result;
+        if (!current.SignedIn || SameUser(current, url, username))
+        {
+            using var sync = new SyncService(OwnStatePath, handler: _handler);
+            bool must = await sync.SignInAsync(url, username, password, ct);
+            result = new AccountSwitchResult(false, null, must);
+        }
+        else
+        {
+            // una password già rifiutata in questa sessione conta come cambiata anche se RdpManager non l'ha segnato nel suo file
+            if (_session.IsStopped && !current.State.PasswordChanged && !current.State.CredentialsRejected)
+                current = current with { State = CopyRejected(current.State) };
+            var address = _profileAddress() is { Length: > 0 } fromProfile ? fromProfile : MyAddress;
+            try
+            {
+                result = await AccountSwitch.RunAsync(current, url, username, password, address, OwnStatePath, _handler, ct);
+            }
+            catch (PasswordChangedException)
+            {
+                throw new PasswordChangedException(PlanciaText.CannotSwitchMessage(current.Username));
+            }
+        }
+        _session = NewSession();
+        _deviceName = null;
+        return result;
+    }
+
+    private static bool SameUser(VpnAccount current, string url, string username)
+    {
+        try
+        {
+            return string.Equals(SyncHttp.NormalizeUrl(current.ServerUrl), SyncHttp.NormalizeUrl(url), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(SyncCrypto.NormalizeUser(current.Username), SyncCrypto.NormalizeUser(username), StringComparison.Ordinal);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static SyncState CopyRejected(SyncState s) => new()
+    {
+        ServerUrl = s.ServerUrl, Username = s.Username, ProtectedPassword = s.ProtectedPassword, ProtectedToken = s.ProtectedToken,
+        MustChangePassword = s.MustChangePassword, PasswordChanged = s.PasswordChanged, CredentialsRejected = true,
+    };
+
+    /// <summary>
+    /// «Cambia password…» e «Scegli la tua password»: senza <paramref name="current"/> si usa la password salvata (accesso con la
+    /// provvisoria). Con l'account di RdpManager non si chiama il server: si cambia da RdpManager (il suo file è in sola lettura).
+    /// </summary>
+    public async Task ChangePasswordAsync(string? current, string next, CancellationToken ct = default)
+    {
+        if (Account.Source == VpnAccountSource.RdpManager)
+            throw new InvalidOperationException(PlanciaText.ChangePasswordFromRdpManager);
+        if (string.IsNullOrEmpty(current))
+        {
+            if (!PasswordProtector.TryUnprotect(Account.State.ProtectedPassword, out current) || string.IsNullOrEmpty(current))
+                throw new InvalidOperationException("La password dell'account salvata su questo PC non si legge più: rifai l'accesso con «Accedi…».");
+        }
+        using (var sync = new SyncService(OwnStatePath, handler: _handler))
+            await sync.ChangePasswordAsync(current, next, ct);
         _session = NewSession();
         _deviceName = null;
     }
