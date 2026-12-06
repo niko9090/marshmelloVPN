@@ -14,7 +14,10 @@ dal PC dell'assistenza si raggiunge in desktop remoto anche quando il PC è fuor
   trascinandoli) e di testi, cartelle condivise, verifica del collegamento, accensione da lontano (Wake-on-LAN tramite un
   PC acceso della stessa rete), avvisi quando un PC si accende o si spegne e copia dell'indirizzo; i file mandati dagli
   altri PC dello stesso account si accettano o rifiutano da una richiesta. Usa l'account del server di RdpManager (preso
-  da RdpManager se c'è, altrimenti «Accedi…»);
+  da RdpManager se c'è); altrimenti la plancia chiede utente e password («Accedi») o crea un account («Registrati…»). Dal
+  nome dell'account si **cambia utente** (il PC passa al nuovo account, la VPN resta accesa) e si **cambia password**;
+  dopo una password provvisoria data dall'amministratore si sceglie la propria, e se la password è cambiata altrove la
+  plancia chiede di accedere di nuovo;
 - **nomi al posto dei numeri**: con la VPN collegata ogni PC si raggiunge come `nome.vpn` (il servizio li scrive in una
   sezione sua del file hosts e li toglie a VPN spenta);
 - **uscita da casa** (facoltativa): tutto il traffico verso Internet passa dal server; se il server non lo permette si

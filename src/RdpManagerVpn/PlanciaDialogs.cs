@@ -225,21 +225,49 @@ internal static class IncomingFilePrompt
     }
 }
 
-/// <summary>«Accedi…» della plancia: indirizzo del server, utente e password dell'account (lo stesso di RdpManager).</summary>
+/// <summary>Per cosa si apre la finestra dell'account.</summary>
+internal enum AccountDialogMode { SignIn, SwitchUser, Register }
+
+/// <summary>I testi degli errori dell'account, come li legge l'utente (stessi per le finestre e per il riquadro di accesso).</summary>
+internal static class AccountErrors
+{
+    public static string Text(Exception ex, string unauthorized = "Utente o password non corretti.") => ex switch
+    {
+        SyncServerException { Status: System.Net.HttpStatusCode.Unauthorized, Code: not "password_changed" } => unauthorized,
+        _ => ex.Message,
+    };
+
+    public static bool IsExpected(Exception ex) =>
+        ex is SyncServerException or SyncUnreachableException or ArgumentException or InvalidOperationException or HttpRequestException;
+}
+
+/// <summary>
+/// «Accedi…», «Cambia utente…» e «Registrati…» della plancia: indirizzo del server, utente e password dell'account (lo stesso di
+/// RdpManager); registrandosi anche la password ripetuta e il codice di registrazione che dà l'amministratore.
+/// </summary>
 internal sealed class SignInForm : Form
 {
     private readonly TextBox _server = new() { Width = 340 };
     private readonly TextBox _user = new() { Width = 340 };
     private readonly TextBox _password = new() { Width = 340, UseSystemPasswordChar = true };
+    private readonly Label _repeatLabel = new() { AutoSize = true, Text = "Ripeti la password", Margin = new Padding(0, 4, 0, 2), Visible = false };
+    private readonly TextBox _repeat = new() { Width = 340, UseSystemPasswordChar = true, Visible = false };
+    private readonly Label _codeLabel = new() { AutoSize = true, Text = "Codice di registrazione", Margin = new Padding(0, 4, 0, 2), Visible = false };
+    private readonly TextBox _code = new() { Width = 340, UseSystemPasswordChar = true, Visible = false };
+    private readonly Label _intro = new() { AutoSize = true, MaximumSize = new Size(360, 0), Margin = new Padding(0, 0, 0, 10) };
     private readonly Label _error = new() { AutoSize = true, ForeColor = Color.FromArgb(190, 50, 50), MaximumSize = new Size(360, 0) };
-    private readonly Button _ok = new() { Text = "Accedi", AutoSize = true };
+    private readonly LinkLabel _toggle = new() { AutoSize = true, Margin = new Padding(0, 8, 0, 0) };
+    private readonly Button _ok = new() { AutoSize = true };
     private readonly Button _cancel = new() { Text = "Annulla", AutoSize = true, DialogResult = DialogResult.Cancel };
-    private readonly Func<string, string, string, CancellationToken, Task> _signIn;
+    private readonly AccountDialogMode _baseMode;
+    private readonly Func<string, string, string, string?, CancellationToken, Task> _action;
+    private bool _register;
 
-    public SignInForm(string server, string user, Func<string, string, string, CancellationToken, Task> signIn)
+    /// <param name="action">Cosa fare con (server, utente, password, codice di registrazione o null se si entra soltanto).</param>
+    public SignInForm(AccountDialogMode mode, string server, string user, Func<string, string, string, string?, CancellationToken, Task> action)
     {
-        _signIn = signIn;
-        Text = "Accedi all'account";
+        _baseMode = mode;
+        _action = action;
         Font = new Font("Segoe UI", 10f);
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -252,16 +280,18 @@ internal sealed class SignInForm : Form
         _user.Text = user;
 
         var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Padding = new Padding(16), WrapContents = false };
-        layout.Controls.Add(new Label
-        {
-            AutoSize = true, MaximumSize = new Size(360, 0), Margin = new Padding(0, 0, 0, 10),
-            Text = "Lo stesso account del server che usi in RdpManager: serve per vedere i PC della rete e scambiare file.",
-        });
-        foreach (var (label, box) in new[] { ("Server", _server), ("Utente", _user), ("Password", _password) })
-        {
-            layout.Controls.Add(new Label { AutoSize = true, Text = label, Margin = new Padding(0, 4, 0, 2) });
-            layout.Controls.Add(box);
-        }
+        layout.Controls.Add(_intro);
+        layout.Controls.Add(new Label { AutoSize = true, Text = "Server", Margin = new Padding(0, 4, 0, 2) });
+        layout.Controls.Add(_server);
+        layout.Controls.Add(new Label { AutoSize = true, Text = "Utente", Margin = new Padding(0, 4, 0, 2) });
+        layout.Controls.Add(_user);
+        layout.Controls.Add(new Label { AutoSize = true, Text = "Password", Margin = new Padding(0, 4, 0, 2) });
+        layout.Controls.Add(_password);
+        layout.Controls.Add(_repeatLabel);
+        layout.Controls.Add(_repeat);
+        layout.Controls.Add(_codeLabel);
+        layout.Controls.Add(_code);
+        layout.Controls.Add(_toggle);
         layout.Controls.Add(_error);
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Anchor = AnchorStyles.Right, Margin = new Padding(0, 10, 0, 0) };
         buttons.Controls.AddRange([_cancel, _ok]);
@@ -269,8 +299,35 @@ internal sealed class SignInForm : Form
         Controls.Add(layout);
         AcceptButton = _ok;
         CancelButton = _cancel;
-        _ok.Click += async (_, _) => await TrySignInAsync();
+        _ok.Click += async (_, _) => await TryAsync();
+        _toggle.LinkClicked += (_, _) => ShowRegister(!_register);
         Shown += (_, _) => (_server.Text.Length == 0 ? _server : _user.Text.Length == 0 ? _user : _password).Focus();
+        ShowRegister(mode == AccountDialogMode.Register);
+    }
+
+    /// <summary>Mostra o nasconde i campi della registrazione (password ripetuta e codice) e cambia i testi.</summary>
+    public void ShowRegister(bool register)
+    {
+        _register = register;
+        _repeatLabel.Visible = _repeat.Visible = _codeLabel.Visible = _code.Visible = register;
+        _error.Text = "";
+        if (register)
+        {
+            Text = "Registrati";
+            _intro.Text = "Crea un account sul server: serve il codice di registrazione che ti ha dato l'amministratore. Scegli una password lunga: resta solo su questo PC.";
+            _ok.Text = "Registrati";
+            _toggle.Text = "Ho già un account: accedi";
+        }
+        else
+        {
+            bool swap = _baseMode == AccountDialogMode.SwitchUser;
+            Text = swap ? "Cambia utente" : "Accedi all'account";
+            _intro.Text = swap
+                ? "Entra con un altro account: questo PC passa al nuovo utente (file e testi di quell'utente arriveranno qui). La VPN resta accesa, con lo stesso indirizzo."
+                : "Lo stesso account del server che usi in RdpManager: serve per vedere i PC della rete e scambiare file.";
+            _ok.Text = swap ? "Cambia utente" : "Accedi";
+            _toggle.Text = "Non hai un account? Registrati…";
+        }
     }
 
     /// <summary>Indirizzo proposto: il server di sincronizzazione sta sullo stesso nome del server VPN, porta 8443.</summary>
@@ -287,30 +344,184 @@ internal sealed class SignInForm : Form
         return host.Length == 0 || System.Net.IPAddress.TryParse(host, out _) ? "" : $"https://{host}:8443";
     }
 
-    private async Task TrySignInAsync()
+    private async Task TryAsync()
     {
         _error.Text = "";
+        if (_register && _password.Text != _repeat.Text)
+        {
+            _error.Text = "Le due password non coincidono.";
+            return;
+        }
         UseWaitCursor = true;
         _ok.Enabled = false;
         try
         {
-            await _signIn(_server.Text, _user.Text, _password.Text, CancellationToken.None);
+            await _action(_server.Text, _user.Text, _password.Text, _register ? _code.Text : null, CancellationToken.None);
             DialogResult = DialogResult.OK;
             Close();
         }
-        catch (SyncServerException ex)
+        catch (Exception ex) when (AccountErrors.IsExpected(ex))
         {
-            _error.Text = ex.Status == System.Net.HttpStatusCode.Unauthorized ? "Utente o password non corretti." : ex.Message;
-        }
-        catch (Exception ex) when (ex is SyncUnreachableException or ArgumentException or InvalidOperationException or HttpRequestException)
-        {
-            _error.Text = ex.Message;
+            _error.Text = AccountErrors.Text(ex);
         }
         finally
         {
             UseWaitCursor = false;
             _ok.Enabled = true;
         }
+    }
+}
+
+/// <summary>
+/// «Cambia password…» (password attuale, nuova, ripetuta) e «Scegli la tua password» (dopo l'accesso con la provvisoria data
+/// dall'amministratore: la attuale è quella appena usata, si chiede solo la nuova).
+/// </summary>
+internal sealed class ChangePasswordForm : Form
+{
+    private readonly TextBox _current = new() { Width = 340, UseSystemPasswordChar = true };
+    private readonly TextBox _new = new() { Width = 340, UseSystemPasswordChar = true };
+    private readonly TextBox _repeat = new() { Width = 340, UseSystemPasswordChar = true };
+    private readonly Label _error = new() { AutoSize = true, ForeColor = Color.FromArgb(190, 50, 50), MaximumSize = new Size(360, 0) };
+    private readonly Button _ok = new() { AutoSize = true };
+    private readonly Button _cancel = new() { AutoSize = true, DialogResult = DialogResult.Cancel };
+    private readonly bool _mustChoose;
+    private readonly Func<string?, string, CancellationToken, Task> _change;
+
+    /// <param name="change">Cambia la password: (attuale o null per quella salvata, nuova).</param>
+    public ChangePasswordForm(bool mustChoose, Func<string?, string, CancellationToken, Task> change)
+    {
+        _mustChoose = mustChoose;
+        _change = change;
+        Text = mustChoose ? "Scegli la tua password" : "Cambia password";
+        Font = new Font("Segoe UI", 10f);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice, brand: true);
+        _ok.Text = mustChoose ? "Scegli" : "Cambia password";
+        _cancel.Text = mustChoose ? "Più tardi" : "Annulla";
+
+        var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Padding = new Padding(16), WrapContents = false };
+        layout.Controls.Add(new Label
+        {
+            AutoSize = true, MaximumSize = new Size(360, 0), Margin = new Padding(0, 0, 0, 10),
+            Text = mustChoose
+                ? "Hai usato una password provvisoria data dall'amministratore: scegli adesso la tua. Dopo il cambio la provvisoria non vale più."
+                : "Cambia la password dell'account su tutti i tuoi PC: dopo il cambio gli altri PC devono accedere con quella nuova.",
+        });
+        if (!mustChoose)
+        {
+            layout.Controls.Add(new Label { AutoSize = true, Text = "Password attuale", Margin = new Padding(0, 4, 0, 2) });
+            layout.Controls.Add(_current);
+        }
+        layout.Controls.Add(new Label { AutoSize = true, Text = "Password nuova", Margin = new Padding(0, 4, 0, 2) });
+        layout.Controls.Add(_new);
+        layout.Controls.Add(new Label { AutoSize = true, Text = "Ripeti la password nuova", Margin = new Padding(0, 4, 0, 2) });
+        layout.Controls.Add(_repeat);
+        layout.Controls.Add(_error);
+        var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Anchor = AnchorStyles.Right, Margin = new Padding(0, 10, 0, 0) };
+        buttons.Controls.AddRange([_cancel, _ok]);
+        layout.Controls.Add(buttons);
+        Controls.Add(layout);
+        AcceptButton = _ok;
+        CancelButton = _cancel;
+        _ok.Click += async (_, _) => await TryAsync();
+        Shown += (_, _) => (_mustChoose ? _new : _current).Focus();
+    }
+
+    private async Task TryAsync()
+    {
+        _error.Text = "";
+        if (_new.Text.Length == 0)
+        {
+            _error.Text = "Scrivi la password nuova.";
+            return;
+        }
+        if (_new.Text != _repeat.Text)
+        {
+            _error.Text = "Le due password non coincidono.";
+            return;
+        }
+        UseWaitCursor = true;
+        _ok.Enabled = false;
+        try
+        {
+            await _change(_mustChoose ? null : _current.Text, _new.Text, CancellationToken.None);
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+        catch (Exception ex) when (AccountErrors.IsExpected(ex))
+        {
+            _error.Text = AccountErrors.Text(ex, "La password attuale non è corretta.");
+        }
+        finally
+        {
+            UseWaitCursor = false;
+            _ok.Enabled = true;
+        }
+    }
+}
+
+/// <summary>
+/// Il riquadro che nella plancia prende il posto dell'elenco quando non c'è un account (o la sua password non vale più):
+/// server, utente, password, «Accedi» e «Registrati…».
+/// </summary>
+internal sealed class SignInPanel : Panel
+{
+    private readonly Label _notice = new() { AutoSize = true, MaximumSize = new Size(460, 0), Margin = new Padding(0, 0, 0, 12) };
+    private readonly TextBox _server = new() { Width = 340 };
+    private readonly TextBox _user = new() { Width = 340 };
+    private readonly TextBox _password = new() { Width = 340, UseSystemPasswordChar = true };
+    private readonly Label _error = new() { AutoSize = true, ForeColor = Color.FromArgb(190, 50, 50), MaximumSize = new Size(460, 0) };
+    private readonly Button _signIn = new() { Text = "Accedi", AutoSize = true, Margin = new Padding(0, 0, 8, 0) };
+    private readonly Button _register = new() { Text = "Registrati…", AutoSize = true };
+
+    public SignInPanel()
+    {
+        BackColor = Color.White;
+        Padding = new Padding(32, 24, 16, 16);
+        var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Dock = DockStyle.Top };
+        layout.Controls.Add(_notice);
+        foreach (var (label, box) in new[] { ("Server", _server), ("Utente", _user), ("Password", _password) })
+        {
+            layout.Controls.Add(new Label { AutoSize = true, Text = label, Margin = new Padding(0, 4, 0, 2) });
+            layout.Controls.Add(box);
+        }
+        layout.Controls.Add(_error);
+        var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0, 10, 0, 0) };
+        buttons.Controls.AddRange([_signIn, _register]);
+        layout.Controls.Add(buttons);
+        Controls.Add(layout);
+        _signIn.Click += (_, _) => SignInClicked?.Invoke(this, EventArgs.Empty);
+        _register.Click += (_, _) => RegisterClicked?.Invoke(this, EventArgs.Empty);
+        _password.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter && _signIn.Enabled)
+            {
+                e.SuppressKeyPress = true;
+                SignInClicked?.Invoke(this, EventArgs.Empty);
+            }
+        };
+    }
+
+    public event EventHandler? SignInClicked;
+    public event EventHandler? RegisterClicked;
+
+    public string Server { get => _server.Text; set => _server.Text = value; }
+    public string User { get => _user.Text; set => _user.Text = value; }
+    public string Password => _password.Text;
+    public string Notice { get => _notice.Text; set => _notice.Text = value; }
+    public string Error { get => _error.Text; set => _error.Text = value; }
+
+    public void ClearPassword() => _password.Clear();
+
+    public void SetBusy(bool busy)
+    {
+        _signIn.Enabled = _register.Enabled = !busy;
+        UseWaitCursor = busy;
     }
 }
 

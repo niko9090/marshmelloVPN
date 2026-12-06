@@ -82,4 +82,36 @@ public static class PlanciaText
 
     /// <summary>Il titolo della finestra: il nome con la versione.</summary>
     public static string WindowTitle() => $"marshmelloVPN {AppInfo.VersionText}";
+
+    // ── account ──
+
+    public const string SignInNotice = "Per vedere i PC della rete e scambiare file serve l'accesso all'account del server (lo stesso di RdpManager). Scrivi qui sotto utente e password, oppure crea un account con «Registrati…».";
+
+    /// <summary>La password dell'account è cambiata altrove: la plancia chiede di accedere di nuovo.</summary>
+    public const string PasswordChangedNotice = "La password è cambiata: accedi con quella nuova";
+
+    /// <summary>«Cambia password…» con l'account di RdpManager: il suo file qui si legge soltanto.</summary>
+    public const string ChangePasswordFromRdpManager = "Questo account è quello di RdpManager: cambia la password da RdpManager (Account e sincronizzazione), così si cifrano di nuovo anche le sue connessioni.";
+
+    /// <summary>«Cambia utente…» con la password salvata che non vale più: il PC non si può spostare senza il segreto vecchio.</summary>
+    public static string CannotSwitchMessage(string user) =>
+        $"La password di {user} è cambiata: accedi prima con quella nuova (stesso utente), poi potrai passare a un altro account.";
+
+    public static readonly IReadOnlyList<string> AccountMenuItems = ["Cambia utente…", "Cambia password…"];
+
+    /// <summary>Come appare l'account in alto nella plancia: riquadro di accesso al posto dell'elenco, oppure il pulsante col menu.</summary>
+    /// <param name="Notice">Cosa dire sopra i campi dell'accesso.</param>
+    /// <param name="AccountText">Testo del pulsante dell'account (vuoto se c'è il riquadro di accesso).</param>
+    /// <param name="MenuItems">Voci del menu dell'account: mai «Esci» (un PC senza account non si può più rinnovare).</param>
+    public sealed record AccountViewModel(bool ShowSignIn, string Notice, string AccountText, IReadOnlyList<string> MenuItems);
+
+    public static AccountViewModel AccountView(VpnAccount account, bool passwordChanged)
+    {
+        if (!account.SignedIn)
+            return new AccountViewModel(true, SignInNotice, "", []);
+        if (passwordChanged)
+            return new AccountViewModel(true, PasswordChangedNotice + (account.Source == VpnAccountSource.RdpManager
+                ? " (qui sotto, oppure in RdpManager)." : "."), "", []);
+        return new AccountViewModel(false, "", account.Description + " ▾", AccountMenuItems);
+    }
 }
