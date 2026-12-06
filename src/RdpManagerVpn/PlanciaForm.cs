@@ -935,11 +935,12 @@ internal sealed class PlanciaForm : Form
         _accountPanel.Error = "";
         _accountPanel.ClearPassword();
         RefreshHeader();
-        if (result is not null && _net.Account.SignedIn)
-            SetStatus(PlanciaText.SwitchDoneText(result, _net.Account.Username, _previousUser));
+        bool told = result is not null && _net.Account.SignedIn;
+        if (told)
+            SetStatus(PlanciaText.SwitchDoneText(result!, _net.Account.Username, _previousUser));
         if (result is { MustChangePassword: true })
             ChoosePassword();
-        await LoadDevicesAsync(userAsked: true);
+        await LoadDevicesAsync(userAsked: !told); // l'esito del cambio resta da leggere (niente «Elenco aggiornato.» sopra)
     }
 
     private async Task PanelSignInAsync()
@@ -980,12 +981,41 @@ internal sealed class PlanciaForm : Form
             _ = ChangePasswordDialogAsync();
     }
 
+    /// <summary>«Segui l'account di RdpManager»: sposta il PC nell'account di RdpManager e poi lo segue. Ogni errore atteso finisce in un
+    /// messaggio (il metodo parte con <c>_ =</c> dal menu: niente eccezioni che nessuno guarda).</summary>
     private async Task FollowRdpManagerAsync()
     {
-        _net.FollowRdpManager();
+        var previousUser = _net.Account.Username;
+        AccountSwitchResult result;
+        BeginBusy("Passo all'account di RdpManager…");
+        try
+        {
+            result = await Task.Run(() => _net.FollowRdpManagerAsync(_closing.Token), _closing.Token);
+        }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex) when (AccountErrors.IsExpected(ex) || ex is IOException or UnauthorizedAccessException
+                                       or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
+        {
+            if (IsDisposed)
+                return;
+            RefreshHeader();
+            var text = PlanciaText.FollowFailedText(AccountErrors.Text(ex));
+            SetStatus(text);
+            MessageBox.Show(this, text, PlanciaText.FollowRdpManagerItem, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        finally
+        {
+            EndBusy();
+        }
+        if (IsDisposed)
+            return;
         RefreshHeader();
-        SetStatus($"Ora segui l'account di RdpManager («{_net.Account.Username}»).");
-        await LoadDevicesAsync(userAsked: true);
+        SetStatus(PlanciaText.FollowDoneText(result, _net.Account.Username, previousUser));
+        await LoadDevicesAsync(userAsked: false); // senza «Elenco aggiornato.» sopra il testo dell'esito
     }
 
     private async Task SwitchUserDialogAsync()

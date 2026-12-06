@@ -695,22 +695,185 @@ public sealed class AccountTests : IDisposable
     }
 
     [Fact]
-    public async Task Segui_l_account_di_RdpManager_toglie_quello_proprio_e_riapre_la_sessione()
+    public async Task Segui_l_account_di_RdpManager_sposta_il_PC_e_poi_toglie_quello_proprio()
+    {
+        State("niko").Save(RdpPath);
+        State("mario").Save(OwnPath);
+        var rdpBefore = File.ReadAllBytes(RdpPath);
+        var handler = Server("mario"); // STUDIO (10.66.0.5, questo PC) è ancora dell'account proprio «mario»
+        var net = NewBackend(handler);
+
+        Assert.True(net.CanFollowRdpManager);
+        Assert.Contains(PlanciaText.FollowRdpManagerItem, PlanciaText.AccountView(net.Account, false, canFollowRdpManager: true).MenuItems);
+        Assert.DoesNotContain(PlanciaText.FollowRdpManagerItem, PlanciaText.AccountView(net.Account, false).MenuItems);
+        var result = await net.FollowRdpManagerAsync();
+
+        // Accesso all'account di RdpManager con la sua password salvata, poi lo spostamento col segreto dell'account lasciato.
+        var login = Assert.Single(handler.Requests, r => r.Path.EndsWith("/v1/login"));
+        using (var body = JsonDocument.Parse(login.Body!))
+        {
+            Assert.Equal("niko", body.RootElement.GetProperty("username").GetString());
+            Assert.Equal(AuthOf("niko", "password-di-niko"), body.RootElement.GetProperty("password").GetString());
+        }
+        var move = Assert.Single(handler.Requests, r => r.Path.EndsWith("/sposta"));
+        Assert.Equal("Bearer tok-nuovo", move.Auth);
+        Assert.EndsWith("/v1/vpn/devices/STUDIO/sposta", move.Path);
+        using (var body = JsonDocument.Parse(move.Body!))
+        {
+            Assert.Equal("mario", body.RootElement.GetProperty("fromUsername").GetString());
+            Assert.Equal(AuthOf("mario", "password-di-mario"), body.RootElement.GetProperty("fromSecret").GetString());
+        }
+        Assert.Equal(new AccountSwitchResult(true, "STUDIO", false), result);
+
+        // Solo dopo lo spostamento: account.sync messo da parte, da qui vale l'account di RdpManager (il suo file non si scrive).
+        Assert.Equal(VpnAccountSource.RdpManager, net.Account.Source);
+        Assert.Equal("niko", net.Account.Username);
+        Assert.False(File.Exists(OwnPath));
+        Assert.Equal("mario", SyncState.Load(PreviousPath).Username);
+        Assert.Equal(rdpBefore, File.ReadAllBytes(RdpPath));
+        Assert.False(net.CanFollowRdpManager);
+        Assert.Equal("Fatto: ora segui l'account di RdpManager («niko») e questo PC è passato lì (il PC «STUDIO», con tutto l'indirizzo).",
+            PlanciaText.FollowDoneText(result, "niko", "mario"));
+    }
+
+    [Fact]
+    public async Task Segui_l_account_di_RdpManager_con_lo_spostamento_rifiutato_non_cambia_niente()
+    {
+        State("niko").Save(RdpPath);
+        State("mario").Save(OwnPath);
+        var before = File.ReadAllBytes(OwnPath);
+        var net = NewBackend(Server("mario", """{"error":"name_taken","message":"Nell'account c'è già un PC con questo nome."}""", HttpStatusCode.Conflict));
+
+        var ex = await Assert.ThrowsAsync<SyncServerException>(() => net.FollowRdpManagerAsync());
+
+        Assert.Equal("name_taken", ex.Code);
+        Assert.Equal(before, File.ReadAllBytes(OwnPath));
+        Assert.False(File.Exists(PreviousPath));
+        Assert.Equal(VpnAccountSource.Own, net.Account.Source);
+        Assert.Equal("mario", net.Account.Username);
+    }
+
+    [Fact]
+    public async Task Segui_l_account_di_RdpManager_con_la_password_di_RdpManager_rifiutata_non_cambia_niente()
+    {
+        State("niko").Save(RdpPath);
+        State("mario").Save(OwnPath);
+        var before = File.ReadAllBytes(OwnPath);
+        var handler = new FakeHandler((_, _) => Json(HttpStatusCode.Unauthorized, """{"error":"invalid_credentials","message":"no"}"""));
+        var net = NewBackend(handler);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => net.FollowRdpManagerAsync());
+
+        Assert.Equal(AccountSwitch.RdpManagerPasswordRefusedMessage, ex.Message);
+        Assert.DoesNotContain(handler.Requests, r => r.Path.EndsWith("/sposta"));
+        Assert.Equal(before, File.ReadAllBytes(OwnPath));
+        Assert.False(File.Exists(PreviousPath));
+
+        // Già segnata come cambiata da RdpManager: non si prova nemmeno (conterebbe nei limiti del server).
+        var rdp = State("niko");
+        rdp.PasswordChanged = true;
+        rdp.Save(RdpPath);
+        handler.Requests.Clear();
+        ex = await Assert.ThrowsAsync<InvalidOperationException>(() => net.FollowRdpManagerAsync());
+        Assert.Equal(AccountSwitch.RdpManagerPasswordRefusedMessage, ex.Message);
+        Assert.Empty(handler.Requests);
+        Assert.Equal(before, File.ReadAllBytes(OwnPath));
+    }
+
+    [Fact]
+    public async Task Segui_l_account_di_RdpManager_con_la_password_dell_account_lasciato_rifiutata_lo_dice()
+    {
+        State("niko").Save(RdpPath);
+        State("mario").Save(OwnPath);
+        var before = File.ReadAllBytes(OwnPath);
+        var net = NewBackend(Server("mario", """{"error":"invalid_credentials","message":"Utente o password sbagliati."}""", HttpStatusCode.Unauthorized));
+
+        var ex = await Assert.ThrowsAsync<PasswordChangedException>(() => net.FollowRdpManagerAsync());
+
+        Assert.Equal(PlanciaText.CannotSwitchMessage("mario"), ex.Message);
+        Assert.Equal(before, File.ReadAllBytes(OwnPath));
+        Assert.False(File.Exists(PreviousPath));
+    }
+
+    [Fact]
+    public async Task Segui_l_account_di_RdpManager_con_PC_non_riconosciuto_lo_dice_senza_dire_Fatto()
+    {
+        State("niko").Save(RdpPath);
+        State("mario").Save(OwnPath);
+        var handler = ServerWith("ALTRO-PC-NOME", "10.66.0.50", "mario");
+        var net = NewBackend(handler, profileAddress: "10.66.0.77");
+
+        var result = await net.FollowRdpManagerAsync();
+
+        Assert.False(result.Moved);
+        Assert.True(result.PcNotFound);
+        Assert.DoesNotContain(handler.Requests, r => r.Path.EndsWith("/sposta"));
+        Assert.Equal(VpnAccountSource.RdpManager, net.Account.Source);
+        var text = PlanciaText.FollowDoneText(result, "niko", "mario");
+        Assert.Equal("Ora segui l'account di RdpManager («niko»). Questo PC non l'ho trovato nella rete di mario: se c'era, toglilo da lì.", text);
+        Assert.DoesNotContain("Fatto", text);
+    }
+
+    [Fact]
+    public async Task Segui_l_account_di_RdpManager_dello_stesso_utente_non_chiama_il_server()
+    {
+        State("niko").Save(RdpPath);
+        State("niko").Save(OwnPath);
+        var handler = Server("niko");
+        var net = NewBackend(handler);
+
+        var result = await net.FollowRdpManagerAsync();
+
+        Assert.Empty(handler.Requests);
+        Assert.False(result.Moved);
+        Assert.Equal(VpnAccountSource.RdpManager, net.Account.Source);
+        Assert.Equal("Fatto: ora segui l'account di RdpManager («niko»).", PlanciaText.FollowDoneText(result, "niko", "niko"));
+    }
+
+    [Fact]
+    public async Task Segui_l_account_di_RdpManager_con_il_file_bloccato_dopo_lo_spostamento_dice_di_rifarlo()
     {
         State("niko").Save(RdpPath);
         State("mario").Save(OwnPath);
         var net = NewBackend(Server("mario"));
 
-        Assert.True(net.CanFollowRdpManager);
-        Assert.Contains(PlanciaText.FollowRdpManagerItem, PlanciaText.AccountView(net.Account, false, canFollowRdpManager: true).MenuItems);
-        Assert.DoesNotContain(PlanciaText.FollowRdpManagerItem, PlanciaText.AccountView(net.Account, false).MenuItems);
-        net.FollowRdpManager();
+        InvalidOperationException ex;
+        using (new FileStream(OwnPath, FileMode.Open, FileAccess.Read, FileShare.Read)) // account.sync non si può spostare
+            ex = await Assert.ThrowsAsync<InvalidOperationException>(() => net.FollowRdpManagerAsync());
 
-        Assert.Equal(VpnAccountSource.RdpManager, net.Account.Source);
-        Assert.Equal("niko", net.Account.Username);
-        Assert.False(File.Exists(OwnPath));
-        Assert.Equal("mario", SyncState.Load(PreviousPath).Username);
-        Assert.False(net.CanFollowRdpManager);
+        Assert.Contains("Il PC «STUDIO» è già passato all'account «niko»", ex.Message);
+        Assert.Contains("Rifai «Segui l'account di RdpManager»", ex.Message);
+        Assert.Equal("mario", SyncState.Load(OwnPath).Username);
+        Assert.Equal(VpnAccountSource.Own, net.Account.Source);
+    }
+
+    [Fact]
+    public async Task Cambio_utente_con_not_found_non_dice_Fatto()
+    {
+        State("vecchio").Save(OwnPath);
+        var handler = Server("terzo", """{"error":"not_found","message":"PC non trovato nel vecchio account."}""", HttpStatusCode.NotFound);
+
+        var result = await AccountSwitch.RunAsync(
+            VpnAccount.Resolve(OwnPath, RdpPath), Url, "nuovo", "password-di-nuovo", "10.66.0.5", OwnPath, handler);
+
+        Assert.False(result.Moved);
+        Assert.True(result.PcNotFound);
+        Assert.DoesNotContain("Fatto", PlanciaText.SwitchDoneText(result, "nuovo", "vecchio"));
+        Assert.Equal("nuovo", SyncState.Load(OwnPath).Username);
+    }
+
+    [Fact]
+    public async Task Cambio_utente_con_il_segreto_vecchio_rifiutato_dallo_spostamento_non_cambia_niente_e_lo_dice()
+    {
+        State("vecchio").Save(OwnPath);
+        var before = File.ReadAllBytes(OwnPath);
+        var net = NewBackend(Server("vecchio", """{"error":"invalid_credentials","message":"Utente o password sbagliati."}""", HttpStatusCode.Unauthorized));
+
+        var ex = await Assert.ThrowsAsync<PasswordChangedException>(() => net.SwitchUserAsync(Url, "nuovo", "password-di-nuovo"));
+
+        Assert.Equal(PlanciaText.CannotSwitchMessage("vecchio"), ex.Message);
+        Assert.Equal(before, File.ReadAllBytes(OwnPath));
+        Assert.False(File.Exists(PreviousPath));
     }
 
     [Fact]

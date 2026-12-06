@@ -10,7 +10,12 @@
   senza account non potrebbe più rinnovare la sua registrazione, quindi si cambia utente e non si resta senza.
 - **Cambia utente**: il PC passa al nuovo account (file e testi di quell'utente arrivano qui e nella plancia il PC risulta
   suo). La VPN non si spegne e tiene indirizzo e chiave, anche se è spenta in quel momento. Se il nome è già preso o
-  qualcosa non va, non cambia niente e lo dice; l'account di prima resta salvato in `account-precedente.sync`.
+  qualcosa non va, non cambia niente e lo dice; l'account di prima resta salvato in `account-precedente.sync`. Se il PC
+  non si riconosce nella rete dell'account di prima (e quindi non passa), lo dice invece di «Fatto».
+- **Segui l'account di RdpManager** (nel menu dell'account, quando un account di marshmelloVPN nasconde quello di
+  RdpManager): il PC passa davvero all'account di RdpManager, come in un cambio utente, e solo dopo marshmelloVPN torna a
+  seguirlo. Se lo spostamento non riesce (nome già preso, password di RdpManager o dell'account lasciato non più valida,
+  server spento) non cambia niente e lo dice.
 - **Cambia password**: password attuale, nuova e ripetuta; dopo il cambio gli altri PC devono accedere con quella nuova.
   Con l'account di RdpManager la password si cambia da RdpManager («Account e sincronizzazione»: il suo file qui si legge
   soltanto), e lo stesso vale per un account che ha le connessioni di RdpManager.
@@ -21,7 +26,7 @@
   con «La password è cambiata: accedi con quella nuova». Accedendo di nuovo con lo stesso utente tutto riparte da solo, e
   così anche quando si rifà l'accesso in RdpManager. Se la password salvata non vale più non si può passare a un altro
   account (il PC non si potrebbe spostare): si accede prima con quella nuova, poi si cambia utente.
-- Serve il server 1.2.0 o più nuovo (RdpManager 1.23.0 sui PC che lo usano).
+- Serve il server 1.2.2 o più nuovo (RdpManager 1.23.0 sui PC che lo usano).
 
 ## 2.2.2
 
