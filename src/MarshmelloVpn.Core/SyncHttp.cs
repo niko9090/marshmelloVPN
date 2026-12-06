@@ -23,15 +23,25 @@ public sealed class SyncUnreachableException(string message, Exception? inner = 
     public bool ServerDown { get; } = serverDown;
 }
 
+/// <summary>Esito dell'accesso: il token e se il server chiede una password nuova (accesso con la provvisoria).</summary>
+public sealed record LoginResult(string Token, bool MustChangePassword);
+
 /// <summary>Chiamate HTTP del contratto v1 (docs/sync-server-api.md), senza logica di sincronizzazione.</summary>
 public sealed class SyncHttp : IDisposable
 {
     private readonly HttpClient _http;
 
-    public SyncHttp(string baseUrl, TimeSpan? timeout = null)
+    /// <param name="handler">Solo le prove: risposte finte al posto della rete.</param>
+    public SyncHttp(string baseUrl, TimeSpan? timeout = null, HttpMessageHandler? handler = null)
     {
-        _http = new HttpClient { BaseAddress = new Uri(NormalizeUrl(baseUrl)), Timeout = timeout ?? TimeSpan.FromSeconds(20) };
+        _http = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
+        _http.BaseAddress = new Uri(NormalizeUrl(baseUrl));
+        _http.Timeout = timeout ?? TimeSpan.FromSeconds(20);
     }
+
+    /// <summary>Testo del 409 <c>document_required</c> al cambio password: l'account ha le connessioni di RdpManager.</summary>
+    public const string DocumentRequiredMessage =
+        "Questo account ha le connessioni di RdpManager: cambia la password da RdpManager (Account e sincronizzazione), così si cifrano di nuovo anche quelle.";
 
     /// <summary>Rende buono l'indirizzo scritto a mano: senza schema aggiunge «https://» (solo per IP e nomi di rete
     /// locale «http://»), «http://» verso le porte HTTPS (443, 8443) diventa «https://», toglie le barre finali e un
@@ -164,7 +174,7 @@ public sealed class SyncHttp : IDisposable
         return VpnGrant.Parse(await r.Content.ReadFromJsonAsync<JsonElement>(ct));
     }
 
-    public async Task<string> LoginAsync(string username, string authSecret, string deviceName, CancellationToken ct = default)
+    public async Task<LoginResult> LoginAsync(string username, string authSecret, string deviceName, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, "v1/login")
         {
@@ -174,8 +184,45 @@ public sealed class SyncHttp : IDisposable
         if (!r.IsSuccessStatusCode)
             throw await ErrorAsync(r, ct);
         var body = await r.Content.ReadFromJsonAsync<JsonElement>(ct);
-        return body.GetProperty("token").GetString()
-               ?? throw new SyncServerException(r.StatusCode, "invalid_response", "Risposta del server non valida.");
+        var token = body.GetProperty("token").GetString()
+                    ?? throw new SyncServerException(r.StatusCode, "invalid_response", "Risposta del server non valida.");
+        var must = body.TryGetProperty("mustChangePassword", out var m) && m.ValueKind == JsonValueKind.True;
+        return new LoginResult(token, must);
+    }
+
+    /// <summary>Cambia la password dell'account (<c>POST v1/account/password</c>), senza documento: marshmelloVPN non ne ha.
+    /// Se l'account ha le connessioni di RdpManager il server risponde 409 <c>document_required</c>.</summary>
+    public async Task ChangePasswordAsync(string token, string currentSecret, string newSecret, CancellationToken ct = default)
+    {
+        using var req = Authorized(HttpMethod.Post, "v1/account/password", token);
+        req.Content = JsonContent.Create(new { currentSecret, newSecret });
+        using var r = await SendAsync(req, ct);
+        if (r.IsSuccessStatusCode)
+            return;
+        var error = await ErrorAsync(r, ct);
+        if (error.Code == "document_required")
+            throw new SyncServerException(error.Status, error.Code, DocumentRequiredMessage);
+        throw error;
+    }
+
+    /// <summary>Passa all'account del <paramref name="token"/> (il nuovo) il PC <paramref name="name"/> del vecchio account, di cui
+    /// si danno nome utente e segreto derivato. Chiave e indirizzo restano. Restituisce il nome del PC.</summary>
+    public async Task<string> MoveDeviceAsync(string token, string name, string fromUsername, string fromSecret, CancellationToken ct = default)
+    {
+        using var req = Authorized(HttpMethod.Post, "v1/vpn/devices/" + Uri.EscapeDataString(name) + "/sposta", token);
+        req.Content = JsonContent.Create(new { fromUsername, fromSecret });
+        using var r = await SendAsync(req, ct);
+        if (!r.IsSuccessStatusCode)
+            throw await ErrorAsync(r, ct);
+        try
+        {
+            var body = await r.Content.ReadFromJsonAsync<JsonElement>(ct);
+            return body.TryGetProperty("name", out var n) && n.GetString() is { Length: > 0 } s ? s : name;
+        }
+        catch (JsonException)
+        {
+            return name;
+        }
     }
 
     public async Task LogoutAsync(string token, CancellationToken ct = default)

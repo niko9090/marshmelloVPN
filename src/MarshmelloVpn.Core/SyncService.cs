@@ -16,6 +16,16 @@ public sealed class SyncState
     public string? ProtectedPassword { get; set; }
     public string? ProtectedToken { get; set; }
 
+    /// <summary>Il server ha chiesto di scegliere una password nuova (accesso con la provvisoria).</summary>
+    public bool MustChangePassword { get; set; }
+
+    /// <summary>Come in RdpManager (stesso nome nel file): la password salvata è quella di prima, cambiata o reimpostata altrove.
+    /// Niente più accessi automatici finché l'utente non rifà l'accesso.</summary>
+    public bool PasswordChanged { get; set; }
+
+    /// <summary>Come in RdpManager: il server ha rifiutato la password salvata a un accesso automatico. Niente più accessi automatici.</summary>
+    public bool CredentialsRejected { get; set; }
+
     public bool SignedIn => Username.Length > 0 && !string.IsNullOrEmpty(ProtectedPassword);
 
     public static SyncState Load(string path)
@@ -54,6 +64,7 @@ public sealed class SyncService : IDisposable
     // La chiusura si segnala con _lifetime: chi aspetta o arriva dopo riceve OperationCanceledException.
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly HttpMessageHandler? _handler;
     private SyncHttp? _http;
     private string? _httpUrl;
     private byte[]? _key;
@@ -63,8 +74,10 @@ public sealed class SyncService : IDisposable
     public SyncState State { get; private set; }
 
     /// <param name="iterations">Costo delle derivazioni (PBKDF2): solo le prove lo abbassano.</param>
-    public SyncService(string statePath, int iterations = SyncCrypto.Iterations)
+    /// <param name="handler">Solo le prove: risposte finte al posto della rete.</param>
+    public SyncService(string statePath, int iterations = SyncCrypto.Iterations, HttpMessageHandler? handler = null)
     {
+        _handler = handler;
         _statePath = statePath;
         _iterations = iterations;
         State = SyncState.Load(statePath);
@@ -78,7 +91,7 @@ public sealed class SyncService : IDisposable
         if (_http is null || _httpUrl != url)
         {
             _http?.Dispose();
-            _http = new SyncHttp(url);
+            _http = new SyncHttp(url, handler: _handler);
             _httpUrl = url;
         }
         return _http;
@@ -134,15 +147,16 @@ public sealed class SyncService : IDisposable
     private static string Device => Environment.MachineName;
 
     /// <summary>Accesso: verifica utente e password sul server e ricorda il collegamento (password e token con DPAPI).</summary>
+    /// <returns>Vero se il server chiede di scegliere subito una password nuova (accesso con la provvisoria).</returns>
     /// <exception cref="SyncServerException">Credenziali rifiutate o troppi tentativi.</exception>
     /// <exception cref="SyncUnreachableException">Server non raggiungibile.</exception>
-    public async Task SignInAsync(string url, string username, string password, CancellationToken ct = default)
+    public async Task<bool> SignInAsync(string url, string username, string password, CancellationToken ct = default)
     {
         ValidateCredentials(username, password);
         url = SyncHttp.NormalizeUrl(url);
         username = username.Trim();
         var (auth, key) = await Task.Run(() => SyncCrypto.Derive(username, password, _iterations), ct);
-        var token = await Http(url).LoginAsync(username, auth, Device, ct);
+        var login = await Http(url).LoginAsync(username, auth, Device, ct);
 
         await EnterAsync(ct);
         try
@@ -150,11 +164,58 @@ public sealed class SyncService : IDisposable
             State.ServerUrl = url;
             State.Username = username;
             State.ProtectedPassword = PasswordProtector.Protect(password);
-            State.ProtectedToken = PasswordProtector.Protect(token);
+            State.ProtectedToken = PasswordProtector.Protect(login.Token);
+            State.MustChangePassword = login.MustChangePassword;
+            State.PasswordChanged = false;
+            State.CredentialsRejected = false;
             State.Save(_statePath);
             _auth = auth;
             _key = key;
             _keyFor = SyncCrypto.NormalizeUser(username) + "\0" + password;
+            return login.MustChangePassword;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Cambia la password dell'account: accesso con la password attuale (la verifica il server), poi il cambio; si salvano la
+    /// password nuova e il token della richiesta (gli altri il server li revoca). Senza documento: se l'account ha le
+    /// connessioni di RdpManager il server rifiuta (409 <c>document_required</c>) con il testo che rimanda a RdpManager.
+    /// </summary>
+    /// <exception cref="SyncServerException"><c>same_password</c>, credenziali rifiutate, <c>document_required</c>…</exception>
+    public async Task ChangePasswordAsync(string current, string next, CancellationToken ct = default)
+    {
+        if (!SignedIn)
+            throw new InvalidOperationException("Per cambiare la password serve prima l'accesso all'account.");
+        if (string.IsNullOrEmpty(current))
+            throw new ArgumentException("Indica la password attuale.");
+        if (string.IsNullOrEmpty(next))
+            throw new ArgumentException("Indica la password nuova.");
+        if (current == next)
+            throw new ArgumentException("Scegli una password diversa da quella attuale.");
+        var user = State.Username;
+        var url = State.ServerUrl;
+        var (currentAuth, _) = await Task.Run(() => SyncCrypto.Derive(user, current, _iterations), ct);
+        var (newAuth, newKey) = await Task.Run(() => SyncCrypto.Derive(user, next, _iterations), ct);
+        var http = Http(url);
+        var login = await http.LoginAsync(user, currentAuth, Device, ct);
+        await http.ChangePasswordAsync(login.Token, currentAuth, newAuth, ct);
+
+        await EnterAsync(ct);
+        try
+        {
+            State.ProtectedPassword = PasswordProtector.Protect(next);
+            State.ProtectedToken = PasswordProtector.Protect(login.Token);
+            State.MustChangePassword = false;
+            State.PasswordChanged = false;
+            State.CredentialsRejected = false;
+            State.Save(_statePath);
+            _auth = newAuth;
+            _key = newKey;
+            _keyFor = SyncCrypto.NormalizeUser(user) + "\0" + next;
         }
         finally
         {
@@ -210,7 +271,7 @@ public sealed class SyncService : IDisposable
     private async Task<string> LoginAsync(string url, string user, string password, CancellationToken ct)
     {
         var (auth, _) = await Task.Run(() => Keys(user, password), ct);
-        var token = await Http(url).LoginAsync(user, auth, Device, ct);
+        var token = (await Http(url).LoginAsync(user, auth, Device, ct)).Token;
         State.ProtectedToken = PasswordProtector.Protect(token);
         State.Save(_statePath);
         return token;
