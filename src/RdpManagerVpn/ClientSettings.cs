@@ -17,6 +17,13 @@ public sealed record ClientSettings
     /// </summary>
     public bool UscitaDaCasa { get; init; }
 
+    /// <summary>
+    /// «Collegamento: sempre via HTTPS» invece di automatico (predefinito): il tunnel salta WireGuard in UDP e usa subito il
+    /// collegamento di riserva via HTTPS. Serve sulle reti che bloccano WireGuard dopo qualche minuto invece che subito, e
+    /// per le prove. Se il server non ha il collegamento via HTTPS si torna all'automatico.
+    /// </summary>
+    public bool SempreViaHttps { get; init; }
+
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
     /// <summary>File assente, vuoto o rovinato: valori predefiniti (le impostazioni non devono mai impedire l'avvio).</summary>

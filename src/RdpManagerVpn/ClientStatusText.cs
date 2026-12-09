@@ -23,6 +23,17 @@ public static class ClientStatusText
         };
     }
 
+    /// <summary>
+    /// Lo stato mostrato all'utente (menu, suggerimento dell'icona, titolo della plancia): con il collegamento via HTTPS in
+    /// uso aggiunge «via HTTPS». La faccia del marshmallow e le righe della plancia seguono il testo di base di <see cref="Describe"/>.
+    /// </summary>
+    public static string Shown(string text, VpnStatus? details) => details is { ViaHttps: true } ? text switch
+    {
+        "Connesso" => "Connesso via HTTPS",
+        "Connessione in corso…" => "Connessione via HTTPS in corso…",
+        _ => text,
+    } : text;
+
     /// <summary>Indirizzo mostrato nel menu: quello del profilo, o un trattino se non c'è.</summary>
     public static string Address(string ip) => ip.Length > 0 ? ip : "—";
 }

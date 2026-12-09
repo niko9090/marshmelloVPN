@@ -17,6 +17,9 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
     /// <summary>«Uscita da casa» (numero di <see cref="VpnExitState"/>; 0 = spenta, anche nei file delle versioni vecchie).</summary>
     public VpnExitState Exit { get; init; }
 
+    /// <summary>Il tunnel passa dal collegamento di riserva via HTTPS (falso anche nei file delle versioni vecchie).</summary>
+    public bool ViaHttps { get; init; }
+
     /// <summary>
     /// Tunnel acceso ma il server non ha mai risposto: nessun handshake da più di <paramref name="grace"/> dall'accensione,
     /// oppure l'ultimo è più vecchio di <paramref name="staleAfter"/>. In questo caso il desktop remoto non può funzionare.
@@ -25,13 +28,16 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
         => LastHandshakeUtc is { } hs ? nowUtc - hs > staleAfter : StartedUtc is { } s && nowUtc - s > grace;
 
     /// <summary>Formato del file di stato scritto dal servizio (righe chiave=valore).</summary>
-    public string Format() => string.Join("\n",
+    public string Format() => string.Join("\n", new[]
+    {
         "handshake=" + (LastHandshakeUtc?.ToFileTimeUtc() ?? 0),
         "tx=" + TxBytes,
         "rx=" + RxBytes,
         "aggiornato=" + UpdatedUtc.ToFileTimeUtc(),
         StartedUtc is { } s ? "avviato=" + s.ToFileTimeUtc() : "",
-        Exit != VpnExitState.Spenta ? "uscita=" + (int)Exit : "").Replace("\n\n", "\n").Trim('\n') + "\n";
+        Exit != VpnExitState.Spenta ? "uscita=" + (int)Exit : "",
+        ViaHttps ? "viahttps=1" : "",
+    }.Where(line => line.Length > 0)) + "\n";
 
     /// <summary>Legge il file di stato; null se è incompleto o rovinato.</summary>
     public static VpnStatus? Parse(string? text)
@@ -55,6 +61,7 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
             StartedUtc = values.TryGetValue("avviato", out var st) ? FromFileTime(st) : null,
             Exit = values.TryGetValue("uscita", out var ex) && ex is >= 0 and <= 9 && Enum.IsDefined((VpnExitState)(int)ex)
                 ? (VpnExitState)(int)ex : VpnExitState.Spenta,
+            ViaHttps = values.TryGetValue("viahttps", out var via) && via == 1,
         };
     }
 

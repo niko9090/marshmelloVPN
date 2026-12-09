@@ -1,0 +1,393 @@
+using System.Buffers.Binary;
+using System.Net;
+using MarshmelloVpn.Core;
+using MarshmelloVpn.Tunnel;
+using RdpManagerVpn;
+
+namespace MarshmelloVpn.Tests;
+
+/// <summary>
+/// Il servizio col collegamento via HTTPS: ordine dei tentativi, 20 s in UDP e 30 s col relay, modo «conosciuto», rete che
+/// cambia, server senza relay, «sempre via HTTPS», uscita da casa. Ponte finto: nessun WebSocket, nessuna rete.
+/// </summary>
+public sealed class ViaHttpsSupervisoreTests
+{
+    private static readonly DateTime T0 = new(2026, 12, 9, 9, 0, 0, DateTimeKind.Utc);
+    private static readonly IPAddress[] OnLan = [IPAddress.Parse("192.168.1.50")];
+    private static readonly IPAddress[] Elsewhere = [IPAddress.Parse("10.0.5.8")];
+    private static readonly IPAddress[] OtherNetwork = [IPAddress.Parse("172.16.4.20")];
+    private static readonly IPAddress RelayIp = IPAddress.Parse("198.51.100.7");
+
+    private const string Public = "203.0.113.5", Lan = "192.168.1.117", Bridge = "127.0.0.1";
+
+    private static string ConfWithLan(string extra = "") => VpnClientProfileTests.Conf($"LanEndpoint = 192.168.1.117:51820\n{extra}AllowedIPs = 10.66.0.0/24\n");
+
+    private sealed class FakeBridge(int port, bool lacksRelay) : IVpnRelayBridge
+    {
+        public Uri? Address;
+        public IPAddress? ServerIp;
+        public bool Disposed;
+        public bool ServerLacksRelay { get; set; } = lacksRelay;
+        public bool Connected => !Disposed;
+
+        public IPEndPoint Start(Uri address, IPAddress? serverIp)
+        {
+            Address = address;
+            ServerIp = serverIp;
+            return new IPEndPoint(IPAddress.Loopback, port);
+        }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class Adapter(Rig rig, string host) : INtAdapter
+    {
+        public readonly List<string> Routes = [];
+        private DateTime? _lastHandshake;
+        public void SetConfiguration(byte[] block) { }
+        public void AddAddress(IPAddress ip, int prefix) { }
+        public void AddRoute(IPAddress network, int prefix) => Routes.Add($"{network}/{prefix}");
+        public void Up() { }
+
+        public byte[]? GetConfiguration()
+        {
+            if (rig.AnswersOn(host))
+                _lastHandshake = rig.Now.AddSeconds(-5);
+            var buf = new byte[80 + 136];
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(72), 1);
+            if (_lastHandshake is { } hs)
+                BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(80 + 120), hs.ToFileTimeUtc());
+            return buf;
+        }
+
+        public void Dispose() { }
+    }
+
+    private sealed class Driver(Rig rig) : INtDriver
+    {
+        public INtAdapter Create(string name, string tunnelType)
+        {
+            var a = new Adapter(rig, rig.Hosts[^1]);
+            rig.Adapters.Add(a);
+            return a;
+        }
+    }
+
+    private sealed class Rig
+    {
+        public readonly List<string> Hosts = [];          // a chi va WireGuard, in ordine: pubblico, LAN o il ponte
+        public readonly List<DateTime> Starts = [];
+        public readonly List<string> Log = [];
+        public readonly List<FakeBridge> Bridges = [];
+        public readonly List<string> Resolved = [];        // i nomi del relay risolti all'accensione
+        public readonly List<Adapter> Adapters = [];
+        public DateTime Now = T0;
+        public IReadOnlyList<IPAddress> Local;
+        public ClientSettings Settings = new();
+        public Func<string, bool> AnswersOn = _ => false;  // su quale strada il server risponde
+        public bool RelayMissing;                          // il server non ha il relay (404/400/426)
+        public Func<string, IPAddress> Resolve = _ => RelayIp;
+        public readonly ClientSupervisor Sup;
+
+        public Rig(string conf, IReadOnlyList<IPAddress> local, bool withRelay = true)
+        {
+            Local = local;
+            var runner = new VpnTunnelRunner(new Driver(this), h => { Hosts.Add(h); Starts.Add(Now); return IPAddress.Loopback; });
+            Sup = new ClientSupervisor(runner, () => ClientProfile.Check(conf), () => Settings, () => Now, Log.Add, () => Local,
+                internetCheck: _ => Task.FromResult(true),
+                relayBridge: withRelay ? () => { var b = new FakeBridge(40000 + Bridges.Count, RelayMissing); Bridges.Add(b); return b; } : null,
+                resolveRelay: h => { Resolved.Add(h); return Resolve(h); });
+        }
+
+        /// <summary>Il ciclo del servizio per <paramref name="seconds"/> secondi, un passo ogni 2.</summary>
+        public void Run(int seconds)
+        {
+            for (int i = 0; i < seconds; i += 2)
+            {
+                Sup.Tick();
+                Now = Now.AddSeconds(2);
+            }
+        }
+
+        public TimeSpan Lasted(int attempt) => Starts[attempt + 1] - Starts[attempt];
+    }
+
+    [Fact]
+    public void FuoriCasa_UdpBloccato_DopoVentiSecondiIlRelay_ELiResta()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { AnswersOn = h => h == Bridge }; // il firewall blocca WireGuard in UDP
+        rig.Run(40);
+        Assert.Equal([Public, Bridge], rig.Hosts);
+        Assert.InRange(rig.Lasted(0), VpnEndpointChoice.SwitchTimeout, VpnEndpointChoice.SwitchTimeout + TimeSpan.FromSeconds(6));
+        var bridge = Assert.Single(rig.Bridges);
+        Assert.Equal(new Uri("wss://203.0.113.5:8443/v1/vpn/relay"), bridge.Address); // regola 3: dal nome dell'endpoint
+        Assert.Equal(RelayIp, bridge.ServerIp);
+        Assert.Equal([Public], rig.Resolved);
+        Assert.True(rig.Sup.LastStatus!.ViaHttps);
+        Assert.Contains(rig.Log, l => l.Contains("Tunnel acceso (via HTTPS: la rete blocca WireGuard)"));
+
+        rig.Run(600);                              // conosciuto: si resta lì
+        Assert.Equal(2, rig.Hosts.Count);
+        Assert.False(bridge.Disposed);
+        Assert.True(rig.Sup.LastStatus!.ViaHttps);
+    }
+
+    [Fact]
+    public void FuoriCasa_PubblicoPoiRelayPerTrentaSecondiPoiLan_EDaCapo()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere);
+        rig.Run(110);
+        Assert.Equal([Public, Bridge, Lan, Public], rig.Hosts.Take(4));
+        Assert.InRange(rig.Lasted(0), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(26));
+        Assert.InRange(rig.Lasted(1), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(36)); // col relay 30 s
+        Assert.InRange(rig.Lasted(2), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(26));
+        Assert.True(rig.Bridges[0].Disposed);      // lasciato il relay, il ponte si chiude
+        Assert.Contains(rig.Log, l => l.Contains("provo il collegamento via HTTPS"));
+    }
+
+    [Fact]
+    public void DentroCasa_LanPoiPubblicoPoiRelay_EDaCapo()
+    {
+        var rig = new Rig(ConfWithLan(), OnLan);
+        rig.Run(110);
+        Assert.Equal([Lan, Public, Bridge, Lan], rig.Hosts.Take(4));
+    }
+
+    [Fact]
+    public void SenzaEndpointLan_PubblicoERelayAlternati()
+    {
+        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere);
+        rig.Run(80);
+        Assert.Equal([Public, Bridge, Public], rig.Hosts.Take(3));
+    }
+
+    [Fact]
+    public void SenzaPonte_OrdineDiPrima()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere, withRelay: false);
+        rig.Run(70);
+        Assert.Equal([Public, Lan, Public], rig.Hosts.Take(3));
+        Assert.Empty(rig.Resolved);
+    }
+
+    [Fact]
+    public void UdpCheFunziona_IlRelayNonSiTocca()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { AnswersOn = h => h == Public };
+        rig.Run(600);
+        Assert.Equal([Public], rig.Hosts);
+        Assert.Empty(rig.Bridges);
+        Assert.False(rig.Sup.LastStatus!.ViaHttps);
+    }
+
+    [Fact]
+    public void ServerSenzaRelay_UnaRigaNelRegistro_EPerLaSessioneNonSiProvaPiu()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { RelayMissing = true };
+        rig.Run(300);
+        Assert.Equal([Public, Bridge, Lan, Public, Lan], rig.Hosts.Take(5));
+        Assert.Single(rig.Hosts, h => h == Bridge);
+        Assert.Single(rig.Log, l => l == VpnRelay.MissingOnServerLog);
+        Assert.True(Assert.Single(rig.Bridges).Disposed);
+    }
+
+    [Fact]
+    public void RelayInUso_LaReteCambiaPerSeiSecondi_SiRicominciaDallUdp()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { AnswersOn = h => h == Bridge };
+        rig.Run(60);
+        Assert.Equal([Public, Bridge], rig.Hosts);
+        rig.Local = OtherNetwork;                  // un'altra rete (che magari lascia passare l'UDP)
+        rig.Run(4);
+        Assert.Equal(2, rig.Hosts.Count);          // non ancora: deve restare diversa per 6 s
+        rig.Run(6);
+        Assert.Equal([Public, Bridge, Public], rig.Hosts);
+        Assert.True(rig.Bridges[0].Disposed);
+        Assert.Contains(rig.Log, l => l.Contains("rete è cambiata"));
+    }
+
+    [Fact]
+    public void RelayInUso_ReteCheSparisceUnAttimo_NonRicomincia()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { AnswersOn = h => h == Bridge };
+        rig.Run(60);
+        rig.Local = [];                            // Wi-Fi giù: si aspetta
+        rig.Run(30);
+        rig.Local = OtherNetwork;                  // un indirizzo diverso per un solo giro
+        rig.Run(2);
+        rig.Local = Elsewhere;
+        rig.Run(60);
+        Assert.Equal([Public, Bridge], rig.Hosts);
+    }
+
+    [Fact]
+    public void RelayConosciuto_SenzaRispostaPerCinqueMinuti_SiSceglieDiNuovoDallInizio()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { AnswersOn = h => h == Bridge };
+        rig.Run(60);
+        rig.AnswersOn = _ => false;
+        rig.Run((int)ServicePolicy.HandshakeTimeout.TotalSeconds + 10);
+        Assert.Equal([Public, Bridge, Public], rig.Hosts.Take(3));
+        Assert.Contains(rig.Log, l => l.Contains("non risponde"));
+    }
+
+    [Fact]
+    public void SempreViaHttps_SubitoIlRelay_ENonPassaAllUdp()
+    {
+        var rig = new Rig(ConfWithLan(), OnLan) { Settings = new ClientSettings { SempreViaHttps = true } };
+        rig.Run(110);
+        Assert.Equal([Bridge], rig.Hosts);
+        Assert.Contains(rig.Log, l => l.Contains("sempre via HTTPS"));
+        rig.AnswersOn = h => h == Bridge;
+        rig.Run(60);
+        Assert.All(rig.Hosts, h => Assert.Equal(Bridge, h));
+        rig.Local = OtherNetwork;                  // la rete cambia: il ponte si riapre da sé, il tunnel resta
+        int before = rig.Hosts.Count;
+        rig.Run(30);
+        Assert.Equal(before, rig.Hosts.Count);
+    }
+
+    [Fact]
+    public void SempreViaHttps_CambiataColTunnelAcceso_LoRiaccende()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { AnswersOn = _ => true };
+        rig.Run(10);
+        Assert.Equal([Public], rig.Hosts);
+        rig.Settings = new ClientSettings { SempreViaHttps = true };
+        rig.Run(4);
+        Assert.Equal([Public, Bridge], rig.Hosts);
+        rig.Settings = new ClientSettings();
+        rig.Run(4);
+        Assert.Equal([Public, Bridge, Public], rig.Hosts); // di nuovo automatico: prima l'UDP
+        Assert.True(rig.Bridges[0].Disposed);
+        rig.Run(60);
+        Assert.Equal(3, rig.Hosts.Count);
+    }
+
+    [Fact]
+    public void SempreViaHttps_ServerSenzaRelay_TornaAutomatico()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { SempreViaHttps = true }, RelayMissing = true, AnswersOn = h => h != Bridge };
+        rig.Run(60);
+        Assert.Equal([Bridge, Public], rig.Hosts);
+        Assert.Single(rig.Log, l => l == VpnRelay.MissingOnServerLog);
+    }
+
+    [Fact]
+    public void UscitaDaCasa_ColRelay_IlServerDelRelayEsceDalleRotte()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere)
+        {
+            Settings = new ClientSettings { SempreViaHttps = true, UscitaDaCasa = true },
+            AnswersOn = h => h == Bridge,
+        };
+        rig.Run(2);
+        var routes = rig.Adapters[0].Routes;
+        Assert.Contains("0.0.0.0/1", routes);
+        Assert.DoesNotContain("128.0.0.0/1", routes);
+        Assert.Contains("198.51.100.6/32", routes);
+        Assert.Equal(RelayIp, rig.Bridges[0].ServerIp);
+
+        // in UDP le rotte restano le due metà
+        var udp = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { UscitaDaCasa = true }, AnswersOn = _ => true };
+        udp.Run(2);
+        Assert.Contains("128.0.0.0/1", udp.Adapters[0].Routes);
+    }
+
+    [Fact]
+    public void Regola1_IndirizzoDelProfilo_SiUsaEDaLuiSiRisolveIlNome()
+    {
+        var rig = new Rig(ConfWithLan("Relay = wss://relay.example.com:9443/relay\n"), Elsewhere) { Settings = new ClientSettings { SempreViaHttps = true } };
+        rig.Run(2);
+        Assert.Equal(new Uri("wss://relay.example.com:9443/relay"), rig.Bridges[0].Address);
+        Assert.Equal(["relay.example.com"], rig.Resolved);
+    }
+
+    [Fact]
+    public void NomeDelRelayCheNonSiRisolve_TentativoFallito_SiPassaAlModoDopo()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { Resolve = _ => throw new InvalidOperationException("Impossibile risolvere 203.0.113.5.") };
+        rig.Run(26);                               // pubblico: nessuna risposta, si passa al relay, che non parte
+        Assert.Contains(rig.Log, l => l.Contains("Accensione non riuscita"));
+        rig.Run((int)ServicePolicy.RetryDelay.TotalSeconds + 4);
+        Assert.Equal([Public, Lan], rig.Hosts);
+        Assert.Empty(rig.Bridges);
+    }
+
+    [Fact]
+    public void SenzaRiconnessioneDaSolo_NonSiCambiaModo()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { RiconnettiDaSolo = false } };
+        rig.Run(120);
+        Assert.Equal([Public], rig.Hosts);
+    }
+
+    [Fact]
+    public void Spegnimento_ChiudeIlPonte()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { SempreViaHttps = true } };
+        rig.Run(2);
+        rig.Sup.Shutdown();
+        Assert.True(rig.Bridges[0].Disposed);
+        Assert.False(rig.Sup.Connected);
+    }
+
+    [Fact]
+    public void RelayConosciuto_UscitaAccesaDopo_SiRiaccendeAncoraViaHttps()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { AnswersOn = h => h == Bridge };
+        rig.Run(40);
+        rig.Settings = new ClientSettings { UscitaDaCasa = true };
+        rig.Run(4);
+        Assert.Equal([Public, Bridge, Bridge], rig.Hosts);
+        Assert.DoesNotContain("128.0.0.0/1", rig.Adapters[^1].Routes);
+    }
+}
+
+/// <summary>Lo stato «via HTTPS»: file di stato, testi per l'utente, impostazione.</summary>
+public sealed class ViaHttpsStatoTests
+{
+    private static readonly DateTime T0 = new(2026, 12, 9, 9, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void FileDiStato_ViaHttpsSiScriveESiRilegge_EIFileVecchiRestanoLeggibili()
+    {
+        var st = new VpnStatus(T0, 1, 2, T0) { StartedUtc = T0.AddMinutes(-1), ViaHttps = true };
+        Assert.Contains("viahttps=1", st.Format());
+        Assert.True(VpnStatus.Parse(st.Format())!.ViaHttps);
+        Assert.DoesNotContain("viahttps", (st with { ViaHttps = false }).Format());
+        Assert.False(VpnStatus.Parse("handshake=0\ntx=1\nrx=2\naggiornato=" + T0.ToFileTimeUtc())!.ViaHttps);
+    }
+
+    [Fact]
+    public void TestoMostrato_AggiungeViaHttps_SoloColRelayInUso()
+    {
+        var relay = new VpnStatus(T0, 1, 2, T0) { ViaHttps = true };
+        var udp = new VpnStatus(T0, 1, 2, T0);
+        Assert.Equal("Connesso via HTTPS", ClientStatusText.Shown("Connesso", relay));
+        Assert.Equal("Connessione via HTTPS in corso…", ClientStatusText.Shown("Connessione in corso…", relay));
+        Assert.Equal("Connesso", ClientStatusText.Shown("Connesso", udp));
+        Assert.Equal("Connesso", ClientStatusText.Shown("Connesso", null));
+        Assert.Equal("Non connesso", ClientStatusText.Shown("Non connesso", relay));
+        // la faccia del marshmallow segue il testo di base
+        Assert.Equal(MarshmallowMood.Felice, MarshmallowIcon.MoodFor(ClientStatusText.Describe(TunnelState.Acceso, relay, T0.AddSeconds(30))));
+    }
+
+    [Fact]
+    public void Impostazione_AutomaticoDiPartenza_SempreViaHttpsSiSalva()
+    {
+        Assert.False(new ClientSettings().SempreViaHttps);
+        var path = Path.Combine(Path.GetTempPath(), "mvpn-imp-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            new ClientSettings { SempreViaHttps = true }.Save(path);
+            Assert.True(ClientSettings.Load(path).SempreViaHttps);
+            File.WriteAllText(path, "{\"AvviaConWindows\":true}"); // impostazioni di una versione vecchia
+            Assert.False(ClientSettings.Load(path).SempreViaHttps);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}

@@ -64,7 +64,8 @@ internal static class ClientServiceHost
             using var runner = new VpnTunnelRunner(new WireGuardNtDriver());
             var supervisor = new ClientSupervisor(runner,
                 () => ClientProfile.Load(ClientPaths.ProfileCandidates(_exeDirectory, _programData)),
-                () => ClientSettings.Load(settingsPath), () => DateTime.UtcNow, Log);
+                () => ClientSettings.Load(settingsPath), () => DateTime.UtcNow, Log,
+                relayBridge: () => new VpnRelayBridge(Log)); // collegamento di riserva via HTTPS per le reti che bloccano WireGuard
             var hostNames = NewHostNames();
             using var peers = new PeerAgent(Log);
             SetStatus(Running, 0, 0);

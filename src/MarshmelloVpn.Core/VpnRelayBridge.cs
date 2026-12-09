@@ -48,6 +48,18 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
     private volatile bool _lacksRelay;
 
     public bool ServerLacksRelay => _lacksRelay;
+
+    /// <summary>Il registro non deve mai fermare il ponte (gira in sottofondo, un'eccezione lo chiuderebbe in silenzio).</summary>
+    private void Log(string line)
+    {
+        try
+        {
+            _log(line);
+        }
+        catch (Exception)
+        {
+        }
+    }
     public bool Connected => _webSocket is { State: WebSocketState.Open };
 
     public IPEndPoint Start(Uri address, IPAddress? serverIp)
@@ -207,11 +219,11 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
                     return;
                 }
                 if (++failures == 1)
-                    _log($"Collegamento via HTTPS non riuscito ({Explain(ex, status)}): riprovo da solo.");
+                    Log($"Collegamento via HTTPS non riuscito ({Explain(ex, status)}): riprovo da solo.");
                 continue;
             }
 
-            _log(everOpen ? "Collegamento via HTTPS riaperto." : $"Collegamento via HTTPS aperto ({address.Authority}).");
+            Log(everOpen ? "Collegamento via HTTPS riaperto." : $"Collegamento via HTTPS aperto ({address.Authority}).");
             everOpen = true;
             failures = 0;
             _webSocket = ws;
@@ -236,7 +248,7 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
             }
             if (ct.IsCancellationRequested)
                 return;
-            _log($"Collegamento via HTTPS caduto ({reason}): lo riapro.");
+            Log($"Collegamento via HTTPS caduto ({reason}): lo riapro.");
             failures = 1; // dopo una caduta: 1 s, poi 2, 5 e 15
         }
     }

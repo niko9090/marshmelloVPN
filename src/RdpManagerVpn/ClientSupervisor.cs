@@ -38,11 +38,17 @@ public static class ServicePolicy
 /// <summary>
 /// Il ciclo del servizio, un passo alla volta (<see cref="Tick"/> ogni due secondi): accende il tunnel, ne rilegge lo stato
 /// e, se «Riconnetti da solo» è attivo, lo ricrea quando cade o quando l'accensione fallisce (rete non ancora pronta all'avvio).
+/// Senza handshake prova un modo dopo l'altro (<see cref="VpnEndpointChoice.Order"/>): endpoint pubblico, endpoint LAN e,
+/// con <paramref name="relayBridge"/>, il collegamento di riserva via HTTPS per le reti che bloccano WireGuard.
 /// </summary>
+/// <param name="relayBridge">Crea il ponte del collegamento via HTTPS (null = senza: l'ordine resta quello di prima).</param>
+/// <param name="resolveRelay">Risolve il nome del server del relay in IPv4 all'accensione (prove: un finto).</param>
 public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileResult> loadProfile,
     Func<ClientSettings> loadSettings, Func<DateTime> now, Action<string> log,
     Func<IReadOnlyList<System.Net.IPAddress>>? localAddresses = null,
-    Func<CancellationToken, Task<bool>>? internetCheck = null)
+    Func<CancellationToken, Task<bool>>? internetCheck = null,
+    Func<IVpnRelayBridge>? relayBridge = null,
+    Func<string, System.Net.IPAddress>? resolveRelay = null)
 {
     /// <summary>Tentativi della prova di Internet con l'uscita accesa, prima di spegnerla da sola.</summary>
     public const int ExitProbeAttempts = 3;
@@ -51,8 +57,9 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     public static readonly TimeSpan ExitHandshakeTimeout = TimeSpan.FromSeconds(45);
     public static readonly TimeSpan ExitPause = TimeSpan.FromMinutes(5);
     /// <summary>
-    /// Il PC è passato da dentro a fuori la rete del server (o viceversa) da almeno questo tempo: si cambia endpoint subito,
-    /// senza aspettare i 5 minuti senza handshake. Un Wi-Fi che cade e torna in pochi secondi non riaccende niente.
+    /// Il PC è passato da dentro a fuori la rete del server (o viceversa), o col relay in uso sono cambiati i suoi indirizzi
+    /// IPv4, da almeno questo tempo: si sceglie di nuovo subito, senza aspettare i 5 minuti senza handshake. Un Wi-Fi che
+    /// cade e torna in pochi secondi non riaccende niente.
     /// </summary>
     public static readonly TimeSpan NetworkChangeDelay = TimeSpan.FromSeconds(6);
 
@@ -66,12 +73,19 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private int _exitProbeFailures;
     private DateTime _exitProbeNextUtc;
     private DateTime _exitPausedUntilUtc = DateTime.MinValue; // nessuna risposta del server con l'uscita: pausa prima di riprovare
-    private bool? _useLan;      // endpoint in uso (null = ancora da scegliere): ricordato finché il servizio gira
-    private bool _lanKnown;     // l'endpoint in uso ha già dato un handshake
-    private bool _hasAlternative;
+    private VpnPath? _path;        // modo in uso (null = da scegliere dall'inizio): ricordato finché il servizio gira
+    private bool _pathKnown;       // il modo in uso ha già dato un handshake («conosciuto»: si resta lì)
+    private IReadOnlyList<VpnPath> _order = [VpnPath.Pubblico];
+    private bool _hasLan;
     private string _lanEndpoint = "";
     private bool _lanSeen;              // il PC era nella rete del server quando si è acceso il tunnel
     private DateTime? _networkMovedSinceUtc;
+    private string _addressesAtStart = "";  // gli IPv4 del PC all'accensione (per il relay in uso)
+    private DateTime? _addressesChangedSinceUtc;
+    private Uri? _relayAddress;         // indirizzo del relay per il profilo acceso (null = niente relay)
+    private bool _relayMissing;         // il server non ha il relay: per il resto della sessione non si prova più
+    private bool _alwaysRelayApplied;   // il tunnel acceso segue «sempre via HTTPS»
+    private IVpnRelayBridge? _bridge;
     private DateTime _nextAttemptUtc = DateTime.MinValue;
 
     public VpnStatus? LastStatus { get; private set; }
@@ -90,6 +104,11 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
 
     private bool WantsExit(ClientSettings settings) => settings.UscitaDaCasa && !_exitUnavailable && now() >= _exitPausedUntilUtc;
 
+    /// <summary>«Sempre via HTTPS» vale solo se il relay c'è (ponte disponibile, indirizzo ricavato, server che lo ha).</summary>
+    private bool WantsAlwaysRelay(ClientSettings settings) => settings.SempreViaHttps && _relayAddress is not null && !_relayMissing;
+
+    private IReadOnlyList<System.Net.IPAddress> Local() => (localAddresses ?? VpnEndpointChoice.LocalAddresses)();
+
     /// <summary>
     /// Vero se il PC è passato da dentro a fuori la rete del server (o viceversa) da almeno <see cref="NetworkChangeDelay"/>.
     /// Senza indirizzi IPv4 (Wi-Fi giù) si aspetta che la rete torni. Il confronto è con la rete vista all'accensione, non con
@@ -97,7 +116,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     /// </summary>
     private bool NetworkMoved(DateTime t)
     {
-        var local = (localAddresses ?? VpnEndpointChoice.LocalAddresses)();
+        var local = Local();
         bool connected = local.Any(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a));
         if (!connected || VpnEndpointChoice.OnServerLan(_lanEndpoint, local) == _lanSeen)
         {
@@ -107,6 +126,26 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         _networkMovedSinceUtc ??= t;
         return t - _networkMovedSinceUtc.Value >= NetworkChangeDelay;
     }
+
+    /// <summary>
+    /// Col relay in uso: vero se gli indirizzi IPv4 del PC sono diversi da quelli dell'accensione da almeno
+    /// <see cref="NetworkChangeDelay"/> (un'altra rete potrebbe lasciar passare l'UDP, che è più veloce). Senza indirizzi si aspetta.
+    /// </summary>
+    private bool AddressesChanged(DateTime t)
+    {
+        var key = AddressKey(Local());
+        if (key.Length == 0 || key == _addressesAtStart)
+        {
+            _addressesChangedSinceUtc = null;
+            return false;
+        }
+        _addressesChangedSinceUtc ??= t;
+        return t - _addressesChangedSinceUtc.Value >= NetworkChangeDelay;
+    }
+
+    private static string AddressKey(IEnumerable<System.Net.IPAddress> local) => string.Join(",", local
+        .Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a))
+        .Select(a => a.ToString()).Order(StringComparer.Ordinal));
 
     /// <summary>Un passo. Restituisce false se il servizio deve arrendersi (errore e riconnessione disattivata).</summary>
     public bool Tick()
@@ -119,64 +158,50 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             _exitPausedUntilUtc = DateTime.MinValue;
         }
         if (!runner.IsRunning)
-        {
-            if (t < _nextAttemptUtc)
-                return true;
-            var profile = loadProfile();
-            if (!profile.Ok)
-            {
-                log(profile.ErrorText);
-                _nextAttemptUtc = t + ServicePolicy.RetryDelay;
-                return settings.RiconnettiDaSolo;
-            }
-            try
-            {
-                var cfg = profile.Config!;
-                _hasAlternative = cfg.LanEndpoint.Length > 0;
-                _lanEndpoint = cfg.LanEndpoint;
-                _lanSeen = _hasAlternative && VpnEndpointChoice.OnServerLan(cfg.LanEndpoint, (localAddresses ?? VpnEndpointChoice.LocalAddresses)());
-                _networkMovedSinceUtc = null;
-                _useLan ??= _lanSeen;
-                bool exit = WantsExit(settings);
-                runner.Start(VpnExit.Apply(VpnEndpointChoice.Apply(cfg, _useLan.Value), exit), ClientPaths.AdapterName);
-                _startedUtc = t;
-                LastStatus = null;
-                _activeProfile = cfg;
-                _exitApplied = exit;
-                _exitVerified = false;
-                _exitProbe = null;
-                _exitProbeFailures = 0;
-                _exitProbeNextUtc = t;
-                log((_hasAlternative ? $"Tunnel acceso (endpoint {(_useLan.Value ? "LAN" : "pubblico")})." : "Tunnel acceso.")
-                    + (exit ? " Uscita da casa: tutto il traffico passa dal server." : ""));
-            }
-            catch (Exception ex)
-            {
-                log($"Accensione non riuscita: {ex.Message}");
-                _nextAttemptUtc = t + ServicePolicy.RetryDelay;
-                return settings.RiconnettiDaSolo;
-            }
-            return true;
-        }
+            return Start(settings, t);
 
         if (WantsExit(settings) != _exitApplied)
         {
             log(settings.UscitaDaCasa ? "Uscita da casa accesa: riaccendo il tunnel." : "Uscita da casa spenta: riaccendo il tunnel.");
-            runner.Stop();
-            LastStatus = null;
-            _nextAttemptUtc = t;
+            StopTunnel(t);
             return true;
         }
-        LastStatus = runner.ReadStatus() is { } read ? read with { StartedUtc = _startedUtc } : null;
-        if (_hasAlternative && settings.RiconnettiDaSolo && NetworkMoved(t))
+        if (WantsAlwaysRelay(settings) != _alwaysRelayApplied)
+        {
+            log(settings.SempreViaHttps
+                ? "Collegamento sempre via HTTPS: riaccendo il tunnel."
+                : "Collegamento automatico: riaccendo il tunnel provando prima WireGuard in UDP.");
+            StopTunnel(t);
+            return true;
+        }
+        if (_bridge is { ServerLacksRelay: true })
+        {
+            // server vecchio (404, oppure 400 o 426 all'upgrade): per il resto della sessione il relay non si prova più
+            _relayMissing = true;
+            log(VpnRelay.MissingOnServerLog);
+            _path = _alwaysRelayApplied ? null : NextWithoutRelay(_order);
+            _pathKnown = false;
+            StopTunnel(t);
+            return true;
+        }
+        bool viaHttps = _path == VpnPath.Relay;
+        LastStatus = runner.ReadStatus() is { } read ? read with { StartedUtc = _startedUtc, ViaHttps = viaHttps } : null;
+        if (viaHttps && !_alwaysRelayApplied && settings.RiconnettiDaSolo && AddressesChanged(t))
+        {
+            // col relay in uso il PC è passato a un'altra rete: si ricomincia dall'UDP, che dove passa è più veloce
+            log("La rete è cambiata: riaccendo il tunnel provando prima WireGuard in UDP.");
+            _path = null;
+            _pathKnown = false;
+            StopTunnel(t);
+            return true;
+        }
+        if (!viaHttps && _hasLan && settings.RiconnettiDaSolo && NetworkMoved(t))
         {
             // portatile uscito di casa o rientrato (anche dopo la sospensione): l'endpoint giusto è l'altro
             log($"La rete è cambiata ({(_lanSeen ? "fuori" : "dentro")} la rete del server): riaccendo il tunnel con l'endpoint {(_lanSeen ? "pubblico" : "LAN")}.");
-            _useLan = null;
-            _lanKnown = false;
-            runner.Stop();
-            LastStatus = null;
-            _nextAttemptUtc = t;
+            _path = null;
+            _pathKnown = false;
+            StopTunnel(t);
             return true;
         }
         if (_exitApplied && !_exitVerified && LastStatus?.LastHandshakeUtc is not null && CheckExit(t))
@@ -187,36 +212,158 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             // (se non si facesse, il PC resterebbe senza Internet finché qualcuno non toglie la spunta)
             _exitPausedUntilUtc = t + ExitPause;
             log("Uscita da casa: il server non risponde con tutto il traffico nel tunnel. La sospendo e riprovo tra 5 minuti.");
-            runner.Stop();
-            LastStatus = null;
-            _nextAttemptUtc = t;
+            StopTunnel(t);
             return true;
         }
         if (LastStatus is not null)
             LastStatus = LastStatus with { Exit = ExitState(settings) };
         if (LastStatus?.LastHandshakeUtc is not null)
-            _lanKnown = true;
-        else if (_hasAlternative && !_lanKnown && settings.RiconnettiDaSolo && t - _startedUtc > VpnEndpointChoice.SwitchTimeout)
         {
-            // senza handshake: tipico dell'hairpin NAT mancante (dalla LAN il nome pubblico non risponde); si prova l'altro endpoint
-            var lan = !(_useLan ?? false);
-            _useLan = lan;
-            log($"Nessun contatto col server: provo l'endpoint {(lan ? "LAN" : "pubblico")}.");
-            runner.Stop();
-            LastStatus = null;
-            _nextAttemptUtc = t;
+            if (!_pathKnown && viaHttps)
+                log("Server raggiunto via HTTPS.");
+            _pathKnown = true;
+        }
+        else if (_order.Count > 1 && !_pathKnown && settings.RiconnettiDaSolo && _path is { } path
+                 && t - _startedUtc > VpnEndpointChoice.AttemptTimeout(path))
+        {
+            // senza handshake: hairpin NAT mancante (dalla LAN il nome pubblico non risponde), un firewall che blocca
+            // WireGuard, il server spento… si prova il modo dopo
+            var next = VpnEndpointChoice.Next(_order, path);
+            log(next switch
+            {
+                VpnPath.Relay => "Nessun contatto col server: provo il collegamento via HTTPS.",
+                VpnPath.Lan => "Nessun contatto col server: provo l'endpoint LAN.",
+                _ => "Nessun contatto col server: provo l'endpoint pubblico.",
+            });
+            _path = next;
+            StopTunnel(t);
             return true;
         }
         if (ServicePolicy.NeedsReconnect(settings, LastStatus, _startedUtc, t))
         {
             log("Il tunnel non risponde: riconnessione.");
-            _useLan = null; // la rete può essere cambiata (PC portatile): si sceglie di nuovo l'endpoint
-            _lanKnown = false;
-            runner.Stop();
-            LastStatus = null;
-            _nextAttemptUtc = t;
+            _path = null; // la rete può essere cambiata (PC portatile): si sceglie di nuovo dall'inizio
+            _pathKnown = false;
+            StopTunnel(t);
         }
         return true;
+    }
+
+    /// <summary>Accende il tunnel col modo da provare (e, col relay, il ponte). False se il servizio deve arrendersi.</summary>
+    private bool Start(ClientSettings settings, DateTime t)
+    {
+        if (t < _nextAttemptUtc)
+            return true;
+        var profile = loadProfile();
+        if (!profile.Ok)
+        {
+            log(profile.ErrorText);
+            _nextAttemptUtc = t + ServicePolicy.RetryDelay;
+            return settings.RiconnettiDaSolo;
+        }
+        try
+        {
+            var cfg = profile.Config!;
+            var local = Local();
+            _hasLan = cfg.LanEndpoint.Length > 0;
+            _lanEndpoint = cfg.LanEndpoint;
+            _lanSeen = _hasLan && VpnEndpointChoice.OnServerLan(cfg.LanEndpoint, local);
+            _networkMovedSinceUtc = null;
+            _addressesAtStart = AddressKey(local);
+            _addressesChangedSinceUtc = null;
+            _relayAddress = relayBridge is not null && !_relayMissing ? VpnRelay.AddressFor(cfg) : null;
+            bool always = WantsAlwaysRelay(settings);
+            if (always != _alwaysRelayApplied)
+            {
+                _path = null; // «sempre via HTTPS» acceso o spento: si sceglie di nuovo
+                _pathKnown = false;
+            }
+            _alwaysRelayApplied = always;
+            _order = VpnEndpointChoice.Order(_lanSeen, _hasLan, _relayAddress is not null, always);
+            if (_path is not { } chosen || !_order.Contains(chosen))
+            {
+                _path = _order[0];
+                _pathKnown = false;
+            }
+            bool exit = WantsExit(settings);
+            System.Net.IPAddress? relayIp = null;
+            int relayPort = 0;
+            if (_path == VpnPath.Relay)
+            {
+                relayIp = (resolveRelay ?? ResolveRelayHost)(_relayAddress!.DnsSafeHost);
+                _bridge = relayBridge!();
+                relayPort = _bridge.Start(_relayAddress, relayIp).Port;
+            }
+            // col relay l'IPv4 del suo server resta fuori dalle rotte del tunnel (con l'uscita da casa il WebSocket ci entrerebbe)
+            runner.Start(VpnExit.Apply(VpnEndpointChoice.Apply(cfg, _path.Value, relayPort), exit), ClientPaths.AdapterName, relayIp);
+            _startedUtc = t;
+            LastStatus = null;
+            _activeProfile = cfg;
+            _exitApplied = exit;
+            _exitVerified = false;
+            _exitProbe = null;
+            _exitProbeFailures = 0;
+            _exitProbeNextUtc = t;
+            var how = _path switch
+            {
+                VpnPath.Relay => always ? "via HTTPS: impostazione «sempre via HTTPS»" : "via HTTPS: la rete blocca WireGuard",
+                VpnPath.Lan => "endpoint LAN",
+                _ => "endpoint pubblico",
+            };
+            log((_order.Count > 1 || _path == VpnPath.Relay ? $"Tunnel acceso ({how})." : "Tunnel acceso.")
+                + (exit ? " Uscita da casa: tutto il traffico passa dal server." : ""));
+        }
+        catch (Exception ex)
+        {
+            CloseBridge();
+            log($"Accensione non riuscita: {ex.Message}");
+            if (_path == VpnPath.Relay && _order.Count > 1)
+                _path = VpnEndpointChoice.Next(_order, VpnPath.Relay); // errore di rete col relay: un tentativo fallito come gli altri
+            _nextAttemptUtc = t + ServicePolicy.RetryDelay;
+            return settings.RiconnettiDaSolo;
+        }
+        return true;
+    }
+
+    /// <summary>Il modo dopo il relay nell'ordine, senza il relay (null se resta solo quello).</summary>
+    private static VpnPath? NextWithoutRelay(IReadOnlyList<VpnPath> order)
+    {
+        int at = Math.Max(0, order.ToList().IndexOf(VpnPath.Relay));
+        for (int i = 1; i <= order.Count; i++)
+            if (order[(at + i) % order.Count] is var p && p != VpnPath.Relay)
+                return p;
+        return null;
+    }
+
+    private static System.Net.IPAddress ResolveRelayHost(string host)
+    {
+        if (System.Net.IPAddress.TryParse(host, out var literal))
+            return literal;
+        try
+        {
+            var found = System.Net.Dns.GetHostAddresses(host, System.Net.Sockets.AddressFamily.InterNetwork);
+            if (found.Length > 0)
+                return found[0];
+        }
+        catch (System.Net.Sockets.SocketException ex)
+        {
+            throw new InvalidOperationException($"Impossibile risolvere {host} (collegamento via HTTPS).", ex);
+        }
+        throw new InvalidOperationException($"Impossibile risolvere {host} (collegamento via HTTPS).");
+    }
+
+    private void StopTunnel(DateTime t)
+    {
+        runner.Stop();
+        CloseBridge();
+        LastStatus = null;
+        _nextAttemptUtc = t;
+    }
+
+    private void CloseBridge()
+    {
+        _bridge?.Dispose();
+        _bridge = null;
     }
 
     /// <summary>
@@ -249,15 +396,14 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         }
         _exitUnavailable = true;
         log("Uscita da casa non disponibile: passando dal server Internet non risponde (il server non fa uscire il traffico). La spengo.");
-        runner.Stop();
-        LastStatus = null;
-        _nextAttemptUtc = t;
+        StopTunnel(t);
         return true;
     }
 
     public void Shutdown()
     {
         runner.Stop();
+        CloseBridge();
         LastStatus = null;
     }
 }
