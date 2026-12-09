@@ -414,13 +414,27 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
         if (Interlocked.Exchange(ref _heldInitiation, null) is not { } held
             || Stopwatch.GetElapsedTime(held.At) >= VpnRelay.HeldInitiationMaxAge)
             return;
+        await SendHeldAsync(ws, held.Data, ct);
+    }
+
+    /// <summary>
+    /// Manda il datagramma tenuto da parte. Il WebSocket qui non è ancora del ciclo che lo chiude: se il ponte si spegne
+    /// durante l'invio (annullato) va chiuso prima di rilanciare, se no resterebbe aperto. Se è già caduto non serve fare
+    /// niente: se ne accorge il ciclo che lo riceve.
+    /// </summary>
+    internal static async Task SendHeldAsync(WebSocket ws, byte[] data, CancellationToken ct)
+    {
         try
         {
-            await ws.SendAsync(held.Data, WebSocketMessageType.Binary, true, ct);
+            await ws.SendAsync(data, WebSocketMessageType.Binary, true, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            ws.Dispose();
+            throw;
         }
         catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or InvalidOperationException or IOException)
         {
-            // il WebSocket è già caduto: se ne accorge il ciclo che lo riceve
         }
     }
 

@@ -426,3 +426,40 @@ public sealed class ViaHttpsPonteTests : IAsyncLifetime
         Assert.NotNull(noProxy.ConnectCallback);
     }
 }
+
+/// <summary>L'inizio di handshake tenuto da parte, mandato appena il WebSocket si apre.</summary>
+public sealed class ViaHttpsInizioTenutoDaParteTests
+{
+    /// <summary>WebSocket finto: l'invio fallisce con l'eccezione data.</summary>
+    private sealed class FailingWebSocket(Exception error) : WebSocket
+    {
+        public bool Disposed;
+        public override WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override WebSocketState State => Disposed ? WebSocketState.Closed : WebSocketState.Open;
+        public override string? SubProtocol => VpnRelay.SubProtocol;
+        public override void Abort() { }
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
+        public override void Dispose() => Disposed = true;
+        public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken) => Task.FromException(error);
+    }
+
+    [Fact]
+    public async Task PonteSpentoDuranteLInvio_IlWebSocketSiChiude_EIlCicloFinisce()
+    {
+        // il WebSocket non è ancora del ciclo che lo chiuderebbe: se l'invio viene annullato va chiuso qui
+        var ws = new FailingWebSocket(new OperationCanceledException());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => VpnRelayBridge.SendHeldAsync(ws, [1, 0, 0, 0], CancellationToken.None));
+        Assert.True(ws.Disposed);
+    }
+
+    [Fact]
+    public async Task WebSocketGiaCaduto_NessunErrore_LoChiudeIlCicloCheRiceve()
+    {
+        var ws = new FailingWebSocket(new WebSocketException("caduto"));
+        await VpnRelayBridge.SendHeldAsync(ws, [1, 0, 0, 0], CancellationToken.None);
+        Assert.False(ws.Disposed);
+    }
+}
