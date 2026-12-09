@@ -367,7 +367,7 @@ internal sealed class PlanciaForm : Form
             _face.Image = MarshmallowIcon.Render(LogicalToDeviceUnits(136), mood);
             old?.Dispose();
         }
-        _title.Text = _host.StatusText;
+        _title.Text = ClientStatusText.Shown(_host.StatusText, _host.Details); // «Connesso via HTTPS» col relay in uso
         _title.ForeColor = PlanciaText.TitleColor(mood);
         _details.Text = PlanciaText.Details(_host.StatusText, _host.MyAddress, _host.Details, DateTime.UtcNow);
         _toggle.Text = _host.IsOn ? "Disconnetti" : "Connetti";

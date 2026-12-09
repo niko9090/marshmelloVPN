@@ -1,5 +1,27 @@
 # Novità di marshmelloVPN
 
+## 2.4.0
+
+**Collegamento di riserva via HTTPS**
+- Certe reti aziendali riconoscono WireGuard e lo bloccano, ma lasciano passare HTTPS. Ora, quando il server non risponde
+  in UDP, marshmelloVPN manda gli stessi pacchetti WireGuard dentro una connessione HTTPS verso il server di
+  sincronizzazione (lo stesso indirizzo della plancia, per esempio `server.example.com:8443`), che li consegna alla VPN. Tutto
+  da solo: non c'è niente da configurare. Chiavi e cifratura restano quelle di WireGuard.
+- L'ordine dei tentativi: fuori dalla rete del server prima WireGuard verso l'indirizzo pubblico (20 secondi), poi via
+  HTTPS (30 secondi), poi l'indirizzo di casa se il profilo ce l'ha; dentro la rete del server prima l'indirizzo di casa,
+  poi quello pubblico, poi via HTTPS. Quello che funziona resta in uso finché la rete non cambia o la VPN non risponde
+  più per 5 minuti. Col collegamento via HTTPS in uso, se il PC passa a un'altra rete si riprova prima WireGuard normale,
+  che dove passa è più veloce.
+- Lo stato nell'icona e nella plancia dice «Connesso via HTTPS» quando si usa il collegamento di riserva; il registro del
+  servizio scrive per esempio «Tunnel acceso (via HTTPS: la rete blocca WireGuard)».
+- Nel menu dell'icona, «Collegamento sempre via HTTPS» salta WireGuard normale e usa subito il collegamento via HTTPS: per
+  le reti che bloccano WireGuard dopo qualche minuto invece che subito, e per le prove.
+- Funziona anche con l'uscita da casa (tutto il traffico dal server) e con un proxy di sistema senza password. Il
+  certificato del server non si controlla, di proposito: dentro passa solo WireGuard, già cifrato e autenticato, e così il
+  collegamento passa anche dai firewall che ispezionano HTTPS.
+- Serve il server rdpm-sync 1.3.0 o più nuovo. Con un server più vecchio il registro dice «Il server non ha il
+  collegamento via HTTPS: aggiornalo.» e la VPN funziona come prima.
+
 ## 2.3.0
 
 **Accesso, cambio utente e cambio password nella plancia**

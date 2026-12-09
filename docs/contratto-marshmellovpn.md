@@ -29,6 +29,13 @@ di quel repository. marshmelloVPN usa solo questa parte:
   `SHA256("rdpm-sync/v1/salt/" + utente minuscolo)`) e HKDF (`info = "rdpm-sync/v1/auth"`): vedi
   `src/MarshmelloVpn.Core/SyncCrypto.cs` e la sezione 2 del contratto del server (vettori di prova). La password non lascia il PC.
 - `lanEndpoint` è facoltativo (server che lo pubblicano): il client lo usa quando il PC è nella LAN del server.
+- **Collegamento via HTTPS** (relay, rdpm-sync 1.3.0 o più nuovo): WebSocket `wss://<host>:<porta>/v1/vpn/relay`
+  (`/v1/vpn/relay`, stesso host e porta pubblica del server) con il sottoprotocollo `marshmellovpn-relay.1`; un messaggio
+  binario = un datagramma di WireGuard (1-2048 byte), i messaggi di testo si ignorano. Nessun account: WireGuard autentica
+  ogni pacchetto. Il client lo usa quando WireGuard in UDP non riceve risposta (firewall che lo riconoscono e lo bloccano):
+  ponte UDP su `127.0.0.1` ↔ WebSocket, certificato non controllato (dentro passa solo WireGuard, già cifrato), proxy di
+  sistema, riapertura dopo 1, 2, 5 e poi 15 s. Risposta `404`, o `400`/`426` all'upgrade = server senza relay: per il resto
+  della sessione non si riprova. Codice: `src/MarshmelloVpn.Core/VpnRelay.cs` e `VpnRelayBridge.cs`.
 - Le prove usano un server finto con le stesse risposte (`tests/MarshmelloVpn.Tests/FakeSyncServer.cs`).
 
 ## 2. File di configurazione `.rdpmconfig`
@@ -81,8 +88,8 @@ Questi nomi non cambiano dalla 1.x (quando il client stava nel repository RdpMan
 | Servizio Windows | `RdpManagerVpnClient` (nome visualizzato «marshmelloVPN»; `RdpManagerVpn.exe --servizio`, account SYSTEM, avvio automatico). Gli utenti possono leggerne lo stato, avviarlo e fermarlo. |
 | Programma | `RdpManagerVpn.exe` nella cartella d'installazione (`{autopf}\RdpManager VPN`, di solito `C:\Program Files\RdpManager VPN`) |
 | Chiave di disinstallazione | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{3B1E6C52-8A4D-4F0B-9D27-5C61A7E0F4B9}_is1` (vista a 64 bit), con `InstallLocation` (cartella, con la barra finale) e `DisplayVersion` (per esempio `2.0.0`) |
-| Profilo del tunnel | `%ProgramData%\RdpManagerVPN\vpn.conf`, leggibile **solo** da SYSTEM e amministratori (contiene la chiave privata) |
-| Impostazioni | `%ProgramData%\RdpManagerVPN\impostazioni.json` (`AvviaConWindows`, `RiconnettiDaSolo`) |
+| Profilo del tunnel | `%ProgramData%\RdpManagerVPN\vpn.conf`, leggibile **solo** da SYSTEM e amministratori (contiene la chiave privata). Formato .conf di WireGuard; nella sezione `[Peer]` anche le chiavi facoltative `LanEndpoint` (IP:porta del server nella sua LAN) e `Relay` (`wss://…` del collegamento via HTTPS; se manca: `wss://<host dell'endpoint>:8443/v1/vpn/relay`) |
+| Impostazioni | `%ProgramData%\RdpManagerVPN\impostazioni.json` (`AvviaConWindows`, `RiconnettiDaSolo`, `UscitaDaCasa`, `SempreViaHttps`: «Collegamento sempre via HTTPS» invece di automatico) |
 | Registro del servizio | `%ProgramData%\RdpManagerVPN\servizio.log` |
 | Avvio dell'icona | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`, valore `RdpManagerVPN` = `"...\RdpManagerVpn.exe" --avvio-automatico` |
 | Adattatore di rete | `RdpManagerVPN` (wireguard-nt) |
@@ -100,6 +107,7 @@ Righe `chiave=valore`, una per riga, separate da `\n`:
 | `rx` | byte ricevuti |
 | `aggiornato` | quando il servizio ha scritto il file, FILETIME UTC |
 | `avviato` | quando il servizio ha acceso il tunnel, FILETIME UTC (può mancare nei file delle versioni vecchie) |
+| `viahttps` | `1` quando il tunnel passa dal collegamento via HTTPS; manca altrimenti (e nei file delle versioni vecchie) |
 
 Esempio: [`tests/fixtures/esempio-stato.txt`](../tests/fixtures/esempio-stato.txt). Lettura consigliata: collegata se il
 servizio è in esecuzione, `handshake` ≠ 0 e più recente di 5 minuti (WireGuard rinnova l'handshake circa ogni 2 minuti con

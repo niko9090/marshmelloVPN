@@ -26,6 +26,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private readonly ToolStripMenuItem _autoStartItem = new("Avvia con Windows") { CheckOnClick = false };
     private readonly ToolStripMenuItem _reconnectItem = new("Riconnetti da solo se cade") { CheckOnClick = false };
     private readonly ToolStripMenuItem _exitItem = new("Uscita da casa (tutto il traffico dal server)") { CheckOnClick = false };
+    private readonly ToolStripMenuItem _httpsItem = new("Collegamento sempre via HTTPS") { CheckOnClick = false };
     private readonly ToolStripMenuItem _updateItem = new("Cerca aggiornamenti");
     private readonly ToolStripMenuItem _planciaItem = new("Apri plancia");
     private readonly NetworkBackend _net;
@@ -100,13 +101,14 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _planciaItem.Font = new Font(menu.Font, FontStyle.Bold);
         _planciaItem.Click += (_, _) => ShowPlancia();
         menu.Items.AddRange([_planciaItem, new ToolStripSeparator(), _statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
-            _autoStartItem, _reconnectItem, _exitItem, new ToolStripSeparator(), _updateItem, new ToolStripSeparator(),
+            _autoStartItem, _reconnectItem, _exitItem, _httpsItem, new ToolStripSeparator(), _updateItem, new ToolStripSeparator(),
             new ToolStripMenuItem("Esci", null, (_, _) => ExitApp())]);
         _updateItem.Click += (_, _) => OnUpdateItem();
         _toggleItem.Click += (_, _) => ToggleConnection();
         _autoStartItem.Click += (_, _) => SetAutoStart(!_settings.AvviaConWindows);
         _reconnectItem.Click += (_, _) => SetReconnect(!_settings.RiconnettiDaSolo);
         _exitItem.Click += (_, _) => SetExit(!_settings.UscitaDaCasa);
+        _httpsItem.Click += (_, _) => SetAlwaysHttps(!_settings.SempreViaHttps);
         _icon.ContextMenuStrip = menu;
         _icon.Visible = true;
         _icon.DoubleClick += (_, _) => ShowPlancia();
@@ -193,6 +195,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _autoStartItem.Checked = _settings.AvviaConWindows;
         _reconnectItem.Checked = _settings.RiconnettiDaSolo;
         _exitItem.Checked = _settings.UscitaDaCasa;
+        _httpsItem.Checked = _settings.SempreViaHttps;
 
         bool installed = ServiceInstalled;
         var state = installed ? _control.Query(ClientPaths.ServiceName) : TunnelState.Spento;
@@ -223,12 +226,13 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _serverGuess = SignInForm.GuessServer(profile.Config?.Endpoint);
 
         _exitItem.Text = PlanciaText.ExitMenuText(ExitState);
-        _statusItem.Text = "Stato: " + text;
+        var shown = ClientStatusText.Shown(text, details); // «Connesso via HTTPS» col relay in uso
+        _statusItem.Text = "Stato: " + shown;
         _ipItem.Text = "Indirizzo IP: " + ClientStatusText.Address(state == TunnelState.Acceso ? _myAddress : "");
         bool on = state is TunnelState.Acceso or TunnelState.InAvvio;
         _toggleItem.Text = on ? "Disconnetti" : "Connetti";
         _toggleItem.Enabled = state is not (TunnelState.InArresto);
-        _icon.Text = Truncate("marshmelloVPN - " + text, 63);
+        _icon.Text = Truncate("marshmelloVPN - " + shown, 63);
 
         var key = text;
         if (key != _lastStateKey)
@@ -357,6 +361,13 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             return;
         TryApplyAutoStart(enabled);
         Refresh();
+    }
+
+    /// <summary>«Collegamento sempre via HTTPS»: il servizio legge l'impostazione e riaccende il tunnel da solo.</summary>
+    private void SetAlwaysHttps(bool enabled)
+    {
+        if (Save(_settings with { SempreViaHttps = enabled }))
+            Refresh();
     }
 
     private void SetReconnect(bool enabled)

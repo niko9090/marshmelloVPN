@@ -8,7 +8,10 @@ dal PC dell'assistenza si raggiunge in desktop remoto anche quando il PC è fuor
   ufficiale **wireguard-nt** (firmato WireGuard LLC), anche prima dell'accesso dell'utente, e lo ricrea da solo se cade;
 - un'**icona nell'area di notifica** a forma di marshmallow mostra lo stato con la faccia (felice: collegata; triste: c'è
   un problema; addormentato: spenta) e ha nel menu Connetti/Disconnetti, «Avvia con Windows», «Riconnetti da solo se
-  cade», «Carica file di configurazione…» e «Cerca aggiornamenti»;
+  cade», «Collegamento sempre via HTTPS», «Carica file di configurazione…» e «Cerca aggiornamenti»;
+- **collegamento di riserva via HTTPS**: se la rete blocca WireGuard (certi firewall aziendali lo riconoscono e lo
+  fermano), il tunnel passa da solo dentro una connessione HTTPS verso il server di sincronizzazione e lo stato dice «via
+  HTTPS». Serve il server rdpm-sync 1.3.0 o più nuovo; con un server più vecchio tutto funziona come prima;
 - la **plancia** (doppio clic sull'icona) mostra questo PC e tutti i PC della rete, in linea o no, con desktop remoto
   (in RdpManager 1.22+ con le credenziali salvate, altrimenti con Connessione Desktop remoto), invio di file (anche
   trascinandoli) e di testi, cartelle condivise, verifica del collegamento, accensione da lontano (Wake-on-LAN tramite un

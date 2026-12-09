@@ -71,7 +71,10 @@ public class DocsContractTests
         Assert.Contains(ReleaseInfo.SetupFileName, Doc);
         Assert.Contains(TrayAutoStart.Argument, Doc);
         Assert.Contains(AppInfo.LatestReleaseApiUrl, Doc);
-        foreach (var key in new[] { "`handshake`", "`tx`", "`rx`", "`aggiornato`", "`avviato`" })
+        foreach (var key in new[] { "`handshake`", "`tx`", "`rx`", "`aggiornato`", "`avviato`", "`viahttps`" })
             Assert.Contains(key, Doc);
+        // collegamento via HTTPS: chiave del profilo, impostazione, indirizzo e sottoprotocollo del relay
+        foreach (var name in new[] { "`Relay`", $"`{nameof(ClientSettings.SempreViaHttps)}`", $"`{VpnRelay.PathOnServer}`", $"`{VpnRelay.SubProtocol}`" })
+            Assert.Contains(name, Doc);
     }
 }
