@@ -19,8 +19,10 @@
 - Funziona anche con l'uscita da casa (tutto il traffico dal server) e con un proxy di sistema senza password. Il
   certificato del server non si controlla, di proposito: dentro passa solo WireGuard, già cifrato e autenticato, e così il
   collegamento passa anche dai firewall che ispezionano HTTPS.
-- Serve il server rdpm-sync 1.3.0 o più nuovo. Con un server più vecchio il registro dice «Il server non ha il
-  collegamento via HTTPS: aggiornalo.» e la VPN funziona come prima.
+- Serve il server rdpm-sync 1.3.0 o più nuovo. Con un server più vecchio (o un proxy che non lascia passare il
+  collegamento) il registro dice «Il server non ha risposto al collegamento via HTTPS (HTTP 404): se il server non è
+  aggiornato va aggiornato.» e la VPN funziona come prima; il collegamento via HTTPS si riprova quando il PC cambia rete, e
+  comunque dopo un'ora.
 
 ## 2.3.0
 

@@ -33,9 +33,11 @@ di quel repository. marshmelloVPN usa solo questa parte:
   (`/v1/vpn/relay`, stesso host e porta pubblica del server) con il sottoprotocollo `marshmellovpn-relay.1`; un messaggio
   binario = un datagramma di WireGuard (1-2048 byte), i messaggi di testo si ignorano. Nessun account: WireGuard autentica
   ogni pacchetto. Il client lo usa quando WireGuard in UDP non riceve risposta (firewall che lo riconoscono e lo bloccano):
-  ponte UDP su `127.0.0.1` ↔ WebSocket, certificato non controllato (dentro passa solo WireGuard, già cifrato), proxy di
-  sistema, riapertura dopo 1, 2, 5 e poi 15 s. Risposta `404`, o `400`/`426` all'upgrade = server senza relay: per il resto
-  della sessione non si riprova. Codice: `src/MarshmelloVpn.Core/VpnRelay.cs` e `VpnRelayBridge.cs`.
+  ponte UDP su `127.0.0.1` ↔ WebSocket (solo datagrammi con l'aspetto di WireGuard), certificato non controllato (dentro
+  passa solo WireGuard, già cifrato), proxy di sistema, riapertura dopo 1, 2, 5 e poi 15 s (di nuovo da 1 s solo dopo una
+  connessione utile: almeno un datagramma dal server o 30 s aperta). Risposta `404`, o `400`/`426` all'upgrade = relay
+  assente (server vecchio, o un proxy che non lo lascia passare): non si riprova finché non cambiano gli indirizzi IPv4 del
+  PC, e comunque per un'ora. Codice: `src/MarshmelloVpn.Core/VpnRelay.cs` e `VpnRelayBridge.cs`.
 - Le prove usano un server finto con le stesse risposte (`tests/MarshmelloVpn.Tests/FakeSyncServer.cs`).
 
 ## 2. File di configurazione `.rdpmconfig`

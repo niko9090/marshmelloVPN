@@ -83,7 +83,9 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private string _addressesAtStart = "";  // gli IPv4 del PC all'accensione (per il relay in uso)
     private DateTime? _addressesChangedSinceUtc;
     private Uri? _relayAddress;         // indirizzo del relay per il profilo acceso (null = niente relay)
-    private bool _relayMissing;         // il server non ha il relay: per il resto della sessione non si prova più
+    private bool _relayMissing;         // 404/400/426 all'upgrade: il relay non si prova finché la rete non cambia (o per un'ora)
+    private DateTime _relayMissingSinceUtc;
+    private string _addressesAtMissing = ""; // gli IPv4 del PC quando è arrivata la risposta «senza relay»
     private bool _alwaysRelayApplied;   // il tunnel acceso segue «sempre via HTTPS»
     private string? _invalidRelayWarned; // chiave Relay non valida già scritta nel registro (una volta per valore)
     private IVpnRelayBridge? _bridge;
@@ -144,6 +146,15 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         return t - _addressesChangedSinceUtc.Value >= NetworkChangeDelay;
     }
 
+    /// <summary>Perché riprovare il relay dopo una risposta «senza relay» (null = non ancora): è passata un'ora o la rete è cambiata.</summary>
+    private string? RelayRetryReason(DateTime t)
+    {
+        if (t - _relayMissingSinceUtc >= VpnRelay.MissingRetryAfter)
+            return "è passata un'ora";
+        var key = AddressKey(Local());
+        return key.Length > 0 && key != _addressesAtMissing ? "la rete è cambiata" : null;
+    }
+
     private static string AddressKey(IEnumerable<System.Net.IPAddress> local) => string.Join(",", local
         .Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a))
         .Select(a => a.ToString()).Order(StringComparer.Ordinal));
@@ -157,6 +168,13 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         {
             _exitUnavailable = false; // spunta tolta: la prossima volta si riprova
             _exitPausedUntilUtc = DateTime.MinValue;
+        }
+        if (_relayMissing && RelayRetryReason(t) is { } why)
+        {
+            // 400/404/426 possono venire da un proxy aziendale, non solo da un server vecchio: su un'altra rete, o più
+            // tardi, si riprova
+            _relayMissing = false;
+            log($"Riprovo anche il collegamento via HTTPS ({why}).");
         }
         if (!runner.IsRunning)
             return Start(settings, t);
@@ -175,11 +193,13 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             StopTunnel(t);
             return true;
         }
-        if (_bridge is { ServerLacksRelay: true })
+        if (_bridge?.RelayMissingStatus is { } missing)
         {
-            // server vecchio (404, oppure 400 o 426 all'upgrade): per il resto della sessione il relay non si prova più
+            // 404, oppure 400 o 426 all'upgrade (server vecchio o proxy): il relay non si prova finché la rete non cambia
             _relayMissing = true;
-            log(VpnRelay.MissingOnServerLog);
+            _relayMissingSinceUtc = t;
+            _addressesAtMissing = AddressKey(Local());
+            log(VpnRelay.MissingOnServerLog(missing));
             _path = _alwaysRelayApplied ? null : NextWithoutRelay(_order);
             _pathKnown = false;
             StopTunnel(t);

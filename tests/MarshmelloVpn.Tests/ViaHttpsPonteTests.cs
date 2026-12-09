@@ -222,7 +222,7 @@ public sealed class ViaHttpsPonteTests : IAsyncLifetime
         Assert.Equal(FakeHost, relay.SniSeen);                 // il nome va nel TLS…
         Assert.Equal($"{FakeHost}:{relay.Port}", relay.HostSeen); // …e nell'Host, anche andando all'indirizzo dato
         Assert.Equal(VpnRelay.SubProtocol, relay.ProtocolsSeen);
-        Assert.False(bridge.ServerLacksRelay);
+        Assert.Null(bridge.RelayMissingStatus);
         Assert.Equal(1, relay.Connections);
     }
 
@@ -342,7 +342,8 @@ public sealed class ViaHttpsPonteTests : IAsyncLifetime
         var relay = await StartRelay(status: status);
         using var bridge = NewBridge();
         bridge.Start(Address(relay), IPAddress.Loopback);
-        await Until(() => bridge.ServerLacksRelay);
+        await Until(() => bridge.RelayMissingStatus is not null);
+        Assert.Equal((HttpStatusCode)status, bridge.RelayMissingStatus);
         await Task.Delay(1500); // un nuovo tentativo partirebbe dopo 1 s
         Assert.Equal(1, relay.Connections);
         Assert.False(bridge.Connected);
@@ -355,7 +356,7 @@ public sealed class ViaHttpsPonteTests : IAsyncLifetime
         using var bridge = NewBridge();
         bridge.Start(Address(relay), IPAddress.Loopback);
         await Until(() => relay.Connections >= 2);
-        Assert.False(bridge.ServerLacksRelay);
+        Assert.Null(bridge.RelayMissingStatus);
         relay.StatusInstead = null;               // il server torna: il ponte si apre da solo
         await Until(() => bridge.Connected, 15_000);
         lock (_log)

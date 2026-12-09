@@ -19,8 +19,11 @@ public interface IVpnRelayBridge : IDisposable
     /// </summary>
     IPEndPoint Start(Uri address, IPAddress? serverIp);
 
-    /// <summary>Il server ha risposto all'upgrade con 404, 400 o 426: non ha il relay. Il ponte non riprova più.</summary>
-    bool ServerLacksRelay { get; }
+    /// <summary>
+    /// La risposta all'upgrade che dice che il relay non c'è (404, 400 o 426: un server vecchio, o un proxy che non lo lascia
+    /// passare); null finché non arriva. Dopo, il ponte non riprova più.
+    /// </summary>
+    HttpStatusCode? RelayMissingStatus { get; }
 
     /// <summary>Il WebSocket è aperto in questo momento.</summary>
     bool Connected { get; }
@@ -47,9 +50,9 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
     private Task? _udpLoop, _webSocketLoop;
     private volatile ClientWebSocket? _webSocket; // aperto, o null
     private volatile IPEndPoint? _wireGuard;      // da dove WireGuard ha scritto l'ultima volta
-    private volatile bool _lacksRelay;
+    private volatile int _missingStatus; // 0 = nessuna risposta «senza relay»
 
-    public bool ServerLacksRelay => _lacksRelay;
+    public HttpStatusCode? RelayMissingStatus => _missingStatus == 0 ? null : (HttpStatusCode)_missingStatus;
 
     /// <summary>Il registro non deve mai fermare il ponte (gira in sottofondo, un'eccezione lo chiuderebbe in silenzio).</summary>
     private void Log(string line)
@@ -290,7 +293,7 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
                 ws.Dispose();
                 if (VpnRelay.IsMissingOnServer(status))
                 {
-                    _lacksRelay = true; // lo scrive nel registro il servizio, una volta sola
+                    _missingStatus = (int)status; // lo scrive nel registro il servizio, una volta sola
                     return;
                 }
                 Failed($"Collegamento via HTTPS non riuscito ({Explain(ex, status)}): riprovo da solo.");

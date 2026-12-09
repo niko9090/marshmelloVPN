@@ -33,8 +33,15 @@ public static class VpnRelay
     /// </summary>
     public static readonly TimeSpan UsefulAfter = TimeSpan.FromSeconds(30);
 
-    /// <summary>La riga del registro quando il server non ha il relay (versione vecchia di rdpm-sync).</summary>
-    public const string MissingOnServerLog = "Il server non ha il collegamento via HTTPS: aggiornalo.";
+    /// <summary>
+    /// La riga del registro quando all'upgrade arriva 404, 400 o 426. Può essere un rdpm-sync vecchio ma anche un proxy
+    /// aziendale: la riga non afferma che il server è vecchio.
+    /// </summary>
+    public static string MissingOnServerLog(HttpStatusCode status)
+        => $"Il server non ha risposto al collegamento via HTTPS (HTTP {(int)status}): se il server non è aggiornato va aggiornato.";
+
+    /// <summary>Dopo una risposta «senza relay» il relay si riprova quando cambiano gli indirizzi IPv4 del PC, e comunque dopo questo tempo.</summary>
+    public static readonly TimeSpan MissingRetryAfter = TimeSpan.FromHours(1);
 
     /// <summary>
     /// Vero se il datagramma ha l'aspetto di WireGuard: almeno 32 byte (il keepalive, il più corto), tipo 1-4 nel primo byte

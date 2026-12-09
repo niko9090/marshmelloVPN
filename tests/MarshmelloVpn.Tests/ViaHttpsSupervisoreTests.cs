@@ -22,12 +22,12 @@ public sealed class ViaHttpsSupervisoreTests
 
     private static string ConfWithLan(string extra = "") => VpnClientProfileTests.Conf($"LanEndpoint = 192.168.1.117:51820\n{extra}AllowedIPs = 10.66.0.0/24\n");
 
-    private sealed class FakeBridge(int port, bool lacksRelay) : IVpnRelayBridge
+    private sealed class FakeBridge(int port, HttpStatusCode? missing) : IVpnRelayBridge
     {
         public Uri? Address;
         public IPAddress? ServerIp;
         public bool Disposed;
-        public bool ServerLacksRelay { get; set; } = lacksRelay;
+        public HttpStatusCode? RelayMissingStatus { get; set; } = missing;
         public bool Connected => !Disposed;
 
         public IPEndPoint Start(Uri address, IPAddress? serverIp)
@@ -85,7 +85,7 @@ public sealed class ViaHttpsSupervisoreTests
         public IReadOnlyList<IPAddress> Local;
         public ClientSettings Settings = new();
         public Func<string, bool> AnswersOn = _ => false;  // su quale strada il server risponde
-        public bool RelayMissing;                          // il server non ha il relay (404/400/426)
+        public HttpStatusCode? RelayMissing;               // il server (o un proxy) risponde 404/400/426 all'upgrade
         public Func<string, IPAddress> Resolve = _ => RelayIp;
         public readonly ClientSupervisor Sup;
 
@@ -181,14 +181,43 @@ public sealed class ViaHttpsSupervisoreTests
     }
 
     [Fact]
-    public void ServerSenzaRelay_UnaRigaNelRegistro_EPerLaSessioneNonSiProvaPiu()
+    public void ServerSenzaRelay_UnaRigaColCodice_ENonSiRiprovaSenzaMotivo()
     {
-        var rig = new Rig(ConfWithLan(), Elsewhere) { RelayMissing = true };
+        var rig = new Rig(ConfWithLan(), Elsewhere) { RelayMissing = HttpStatusCode.NotFound };
         rig.Run(300);
         Assert.Equal([Public, Bridge, Lan, Public, Lan], rig.Hosts.Take(5));
         Assert.Single(rig.Hosts, h => h == Bridge);
-        Assert.Single(rig.Log, l => l == VpnRelay.MissingOnServerLog);
+        Assert.Single(rig.Log, l => l == VpnRelay.MissingOnServerLog(HttpStatusCode.NotFound));
+        Assert.Equal("Il server non ha risposto al collegamento via HTTPS (HTTP 404): se il server non è aggiornato va aggiornato.",
+            VpnRelay.MissingOnServerLog(HttpStatusCode.NotFound));
         Assert.True(Assert.Single(rig.Bridges).Disposed);
+    }
+
+    [Fact]
+    public void ServerSenzaRelay_CambiaLaRete_SiRiprova()
+    {
+        // 400/404/426 possono venire da un proxy aziendale: su un'altra rete il relay può funzionare
+        var rig = new Rig(ConfWithLan(), Elsewhere) { RelayMissing = HttpStatusCode.UpgradeRequired };
+        rig.Run(120);
+        Assert.Single(rig.Bridges);
+        rig.RelayMissing = null;
+        rig.Local = OtherNetwork;
+        rig.Run(120);
+        Assert.Equal(2, rig.Bridges.Count);
+        Assert.Contains(rig.Log, l => l.Contains("Riprovo anche il collegamento via HTTPS") && l.Contains("rete"));
+    }
+
+    [Fact]
+    public void ServerSenzaRelay_DopoUnOra_SiRiprova()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { RelayMissing = HttpStatusCode.BadRequest };
+        rig.Run(300);
+        rig.RelayMissing = null;                   // per esempio il server è stato aggiornato
+        rig.Run(3000);
+        Assert.Single(rig.Bridges);                // prima dell'ora no
+        rig.Run(400);
+        Assert.Equal(2, rig.Bridges.Count);
+        Assert.Contains(rig.Log, l => l.Contains("Riprovo anche il collegamento via HTTPS") && l.Contains("un'ora"));
     }
 
     [Fact]
@@ -267,10 +296,10 @@ public sealed class ViaHttpsSupervisoreTests
     [Fact]
     public void SempreViaHttps_ServerSenzaRelay_TornaAutomatico()
     {
-        var rig = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { SempreViaHttps = true }, RelayMissing = true, AnswersOn = h => h != Bridge };
+        var rig = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { SempreViaHttps = true }, RelayMissing = HttpStatusCode.NotFound, AnswersOn = h => h != Bridge };
         rig.Run(60);
         Assert.Equal([Bridge, Public], rig.Hosts);
-        Assert.Single(rig.Log, l => l == VpnRelay.MissingOnServerLog);
+        Assert.Single(rig.Log, l => l == VpnRelay.MissingOnServerLog(HttpStatusCode.NotFound));
     }
 
     [Fact]
