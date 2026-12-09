@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Security;
@@ -28,9 +29,10 @@ public interface IVpnRelayBridge : IDisposable
 /// <summary>
 /// Ponte UDP ↔ WebSocket (protocollo relay 1). I datagrammi che WireGuard manda a 127.0.0.1:&lt;porta&gt; diventano messaggi
 /// binari (solo quelli con l'aspetto di WireGuard, <see cref="VpnRelay.LooksLikeWireGuard"/>); i messaggi binari diventano
-/// datagrammi verso l'indirizzo da cui WireGuard ha scritto l'ultima volta; i messaggi di testo si ignorano. Se il WebSocket cade (o non si apre) si riapre dopo 1, 2, 5 e poi 15 secondi: intanto i
-/// datagrammi si scartano, WireGuard ritrasmette da solo. Nel registro solo aperture, cadute e il primo errore di una
-/// serie, mai il contenuto dei pacchetti.
+/// datagrammi verso l'indirizzo da cui WireGuard ha scritto l'ultima volta; i messaggi di testo si ignorano. Se il
+/// WebSocket cade (o non si apre) si riapre dopo 1, 2, 5 e poi 15 secondi, di nuovo da 1 s solo dopo una connessione utile:
+/// intanto i datagrammi si scartano, WireGuard ritrasmette da solo. Nel registro poche righe (prima apertura, primo problema
+/// di una serie, «riaperto»), mai il contenuto dei pacchetti.
 /// </summary>
 public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemProxy = true) : IVpnRelayBridge
 {
@@ -230,12 +232,39 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
         }
     }
 
-    /// <summary>Apre il WebSocket, porta i messaggi a WireGuard e, se cade, lo riapre (1, 2, 5, poi 15 s).</summary>
+    /// <summary>
+    /// Apre il WebSocket, porta i messaggi a WireGuard e, se cade (o non si apre), lo riapre dopo 1, 2, 5, poi 15 s. Il
+    /// ritardo torna a 1 s solo dopo una connessione utile (<see cref="VpnRelay.UsefulAfter"/>): un firewall che lascia
+    /// passare TLS e upgrade e poi taglia non fa riaprire il ponte ogni secondo. Nel registro: la prima apertura, il primo
+    /// problema di una serie, una riga quando si arriva a 15 s e «riaperto» quando torna a funzionare.
+    /// </summary>
     private async Task WebSocketLoopAsync(Uri address, SocketsHttpHandler handler, Socket udp, CancellationToken ct)
     {
         using var invoker = new HttpMessageInvoker(handler, disposeHandler: false);
-        int failures = 0;
+        int failures = 0;      // tentativi di fila senza una connessione utile (non aperta, o aperta e caduta subito)
         bool everOpen = false;
+        bool announce = false; // un problema è nel registro: quando torna a funzionare si scrive «riaperto»
+
+        void Failed(string line)
+        {
+            failures++;
+            if (failures == 1)
+            {
+                Log(line);
+                announce = true;
+            }
+            else if (failures == VpnRelay.ReconnectDelays.Count)
+                Log("Collegamento via HTTPS ancora non utilizzabile: riprovo ogni 15 secondi e lo riscrivo solo quando funziona.");
+        }
+
+        void Useful()
+        {
+            if (announce)
+                Log("Collegamento via HTTPS riaperto.");
+            announce = false;
+            failures = 0;
+        }
+
         while (!ct.IsCancellationRequested)
         {
             if (failures > 0 && !await DelayAsync(VpnRelay.ReconnectDelay(failures), ct))
@@ -264,19 +293,29 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
                     _lacksRelay = true; // lo scrive nel registro il servizio, una volta sola
                     return;
                 }
-                if (++failures == 1)
-                    Log($"Collegamento via HTTPS non riuscito ({Explain(ex, status)}): riprovo da solo.");
+                Failed($"Collegamento via HTTPS non riuscito ({Explain(ex, status)}): riprovo da solo.");
                 continue;
             }
 
-            Log(everOpen ? "Collegamento via HTTPS riaperto." : $"Collegamento via HTTPS aperto ({address.Authority}).");
+            if (!everOpen)
+            {
+                Log($"Collegamento via HTTPS aperto ({address.Authority}).");
+                announce = false;
+            }
             everOpen = true;
-            failures = 0;
             _webSocket = ws;
+            long opened = Stopwatch.GetTimestamp();
+            bool gotMessage = false;
             string reason;
             try
             {
-                reason = await ReceiveLoopAsync(ws, udp, ct);
+                reason = await ReceiveLoopAsync(ws, udp, () =>
+                {
+                    if (gotMessage)
+                        return;
+                    gotMessage = true; // il server ha portato un datagramma: la strada funziona
+                    Useful();
+                }, ct);
             }
             catch (Exception) when (ct.IsCancellationRequested)
             {
@@ -294,13 +333,17 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
             }
             if (ct.IsCancellationRequested)
                 return;
-            Log($"Collegamento via HTTPS caduto ({reason}): lo riapro.");
-            failures = 1; // dopo una caduta: 1 s, poi 2, 5 e 15
+            if (!gotMessage && Stopwatch.GetElapsedTime(opened) >= VpnRelay.UsefulAfter)
+                Useful();      // rimasta aperta abbastanza: contava anche senza messaggi
+            Failed($"Collegamento via HTTPS caduto ({reason}): lo riapro.");
         }
     }
 
-    /// <summary>WebSocket → WireGuard, finché il server non chiude. Restituisce il motivo della chiusura.</summary>
-    private async Task<string> ReceiveLoopAsync(ClientWebSocket ws, Socket udp, CancellationToken ct)
+    /// <summary>
+    /// WebSocket → WireGuard, finché il server non chiude. <paramref name="onMessage"/> a ogni messaggio binario del server.
+    /// Restituisce il motivo della chiusura.
+    /// </summary>
+    private async Task<string> ReceiveLoopAsync(ClientWebSocket ws, Socket udp, Action onMessage, CancellationToken ct)
     {
         var buffer = new byte[VpnRelay.MaxMessage];
         while (true)
@@ -321,8 +364,11 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
             while (!r.EndOfMessage && r.MessageType != WebSocketMessageType.Close);
             if (r.MessageType == WebSocketMessageType.Close)
                 return "chiuso dal server";
-            if (r.MessageType != WebSocketMessageType.Binary || tooBig || length == 0 || _wireGuard is not { } wireGuard)
-                continue; // testo: si ignora; WireGuard non ha ancora scritto: non si sa a chi darlo
+            if (r.MessageType != WebSocketMessageType.Binary || tooBig || length == 0)
+                continue; // testo: si ignora
+            onMessage();
+            if (_wireGuard is not { } wireGuard)
+                continue; // WireGuard non ha ancora scritto: non si sa a chi darlo
             try
             {
                 await udp.SendToAsync(buffer.AsMemory(0, length), SocketFlags.None, wireGuard, ct);

@@ -27,6 +27,12 @@ public static class VpnRelay
     public static readonly IReadOnlyList<TimeSpan> ReconnectDelays =
         [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15)];
 
+    /// <summary>
+    /// Una connessione WebSocket è «utile» se il server ha portato almeno un datagramma o se è rimasta aperta almeno così:
+    /// solo allora, dopo la caduta, il ritardo prima di riaprirla torna a 1 s.
+    /// </summary>
+    public static readonly TimeSpan UsefulAfter = TimeSpan.FromSeconds(30);
+
     /// <summary>La riga del registro quando il server non ha il relay (versione vecchia di rdpm-sync).</summary>
     public const string MissingOnServerLog = "Il server non ha il collegamento via HTTPS: aggiornalo.";
 

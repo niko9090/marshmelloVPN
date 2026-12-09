@@ -29,8 +29,10 @@ internal sealed class FakeRelayServer : IAsyncDisposable
     public required IPEndPoint WireGuard { get; init; }
     /// <summary>Risposta HTTP al posto del WebSocket (404, 426, 503…), per i server senza relay o con problemi.</summary>
     public int? StatusInstead { get; set; }
-    /// <summary>Chiude subito la prima connessione (WebSocket che cade).</summary>
-    public bool CloseFirst { get; init; }
+    /// <summary>Chiude subito, appena aperte, le prime N connessioni (WebSocket che cade; int.MaxValue = tutte).</summary>
+    public int CloseFirst { get; init; }
+    /// <summary>Chiude la connessione subito dopo aver portato al client un datagramma (connessione utile che poi cade).</summary>
+    public bool CloseAfterReply { get; init; }
     /// <summary>Prima di ogni datagramma manda anche un messaggio di testo (il client lo deve ignorare).</summary>
     public bool TextBeforeEach { get; init; }
 
@@ -86,7 +88,7 @@ internal sealed class FakeRelayServer : IAsyncDisposable
         }
         using var ws = await ctx.WebSockets.AcceptWebSocketAsync(VpnRelay.SubProtocol);
         var ct = ctx.RequestAborted;
-        if (CloseFirst && number == 1)
+        if (number <= CloseFirst)
         {
             await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "prova", ct);
             return;
@@ -101,6 +103,11 @@ internal sealed class FakeRelayServer : IAsyncDisposable
                 if (TextBeforeEach)
                     await ws.SendAsync(Encoding.UTF8.GetBytes("rumore"), WebSocketMessageType.Text, true, ct);
                 await ws.SendAsync(r.Buffer, WebSocketMessageType.Binary, true, ct);
+                if (CloseAfterReply)
+                {
+                    await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "prova", ct);
+                    return;
+                }
             }
         }, ct);
         var buffer = new byte[4096];
@@ -148,8 +155,11 @@ public sealed class ViaHttpsPonteTests : IAsyncLifetime
 
     private IPEndPoint ServerWg => (IPEndPoint)_serverWg.Client.LocalEndPoint!;
 
-    private async Task<FakeRelayServer> StartRelay(bool closeFirst = false, bool textBeforeEach = false, int? status = null)
-        => _relay = await new FakeRelayServer { WireGuard = ServerWg, CloseFirst = closeFirst, TextBeforeEach = textBeforeEach, StatusInstead = status }.StartAsync();
+    private async Task<FakeRelayServer> StartRelay(int closeFirst = 0, bool textBeforeEach = false, int? status = null, bool closeAfterReply = false)
+        => _relay = await new FakeRelayServer
+        {
+            WireGuard = ServerWg, CloseFirst = closeFirst, TextBeforeEach = textBeforeEach, StatusInstead = status, CloseAfterReply = closeAfterReply,
+        }.StartAsync();
 
     private Uri Address(FakeRelayServer relay) => new($"wss://{FakeHost}:{relay.Port}{VpnRelay.PathOnServer}");
 
@@ -279,13 +289,48 @@ public sealed class ViaHttpsPonteTests : IAsyncLifetime
     [Fact]
     public async Task Ponte_WebSocketCaduto_SiRiapreDaSoloDopoUnSecondo()
     {
-        var relay = await StartRelay(closeFirst: true);
+        var relay = await StartRelay(closeFirst: 1);
         using var bridge = NewBridge();
         var local = bridge.Start(Address(relay), IPAddress.Loopback);
         await Until(() => relay.Connections >= 2 && bridge.Connected);
         await RoundTrip(local, "dopo-la-caduta");
         lock (_log)
             Assert.Contains(_log, l => l.Contains("caduto"));
+    }
+
+    [Fact]
+    public async Task Ponte_ApertoMaTagliatoSubito_RiprovaDopo1_2_5_15Secondi_ESenzaRiempireIlRegistro()
+    {
+        // il firewall lascia passare TLS e upgrade e poi taglia: la connessione non è mai utile
+        var relay = await StartRelay(closeFirst: int.MaxValue);
+        using var bridge = NewBridge();
+        var started = DateTime.UtcNow;
+        bridge.Start(Address(relay), IPAddress.Loopback);
+        await Until(() => { lock (_log) return _log.Any(l => l.Contains("ogni 15 secondi")); }, 20_000);
+        Assert.True(DateTime.UtcNow - started >= TimeSpan.FromSeconds(7.5)); // 1 + 2 + 5 s fra i quattro tentativi
+        Assert.Equal(4, relay.Connections);
+        lock (_log)
+        {
+            Assert.Equal(3, _log.Count);         // aperto, caduto, «riprovo ogni 15 secondi»: poi niente
+            Assert.Single(_log, l => l.Contains("aperto"));
+            Assert.Single(_log, l => l.Contains("caduto"));
+        }
+    }
+
+    [Fact]
+    public async Task Ponte_ConnessioneUtileCheCade_SiRiapreSempreDopoUnSecondo()
+    {
+        var relay = await StartRelay(closeAfterReply: true); // ogni connessione porta una risposta e poi cade
+        using var bridge = NewBridge();
+        var local = bridge.Start(Address(relay), IPAddress.Loopback);
+        for (int i = 1; i <= 4; i++)
+        {
+            int expected = i;
+            await Until(() => relay.Connections == expected && bridge.Connected, 3000); // con 1, 2, 5 s il terzo giro non ci starebbe
+            await RoundTrip(local, "giro-" + i);
+        }
+        lock (_log)
+            Assert.Contains(_log, l => l.Contains("riaperto"));
     }
 
     [Theory]
