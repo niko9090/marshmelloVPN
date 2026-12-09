@@ -11,12 +11,19 @@
   HTTPS (30 secondi), poi l'indirizzo di casa se il profilo ce l'ha; dentro la rete del server prima l'indirizzo di casa,
   poi quello pubblico, poi via HTTPS. Quello che funziona resta in uso finché la rete non cambia o la VPN non risponde
   più per 5 minuti.
-- Quando il PC passa a un'altra rete (indirizzo o gateway diversi, stabili per qualche secondo) la VPN si riaccende e
-  ricomincia dal primo tentativo, anche se WireGuard normale stava funzionando: arrivando su una rete che lo blocca (per
-  esempio il Wi-Fi dell'ufficio dopo il 5G) si passa al collegamento via HTTPS in circa 20 secondi invece che dopo 5
-  minuti, e dal collegamento via HTTPS si torna a WireGuard normale dove passa, che è più veloce. Un Wi-Fi che cade e
-  torna con gli stessi indirizzi non riaccende niente, e con una rete che cambia di continuo la VPN si riaccende al più
-  una volta al minuto.
+- Se il server non risponde in nessun modo (server spento, Internet assente), dopo un giro completo dei tentativi
+  marshmelloVPN aspetta 2 minuti prima del giro dopo, invece di ricreare la scheda di rete e scrivere nel registro ogni
+  minuto. Intanto WireGuard continua a provare da solo: se il server torna, la VPN si collega subito.
+- Il collegamento via HTTPS a volte funziona solo per caso (per esempio il server torna proprio mentre lo si prova): dopo
+  15 minuti marshmelloVPN riprova una volta WireGuard normale, che è più veloce. Se ancora non passa torna al collegamento
+  via HTTPS e non riprova più fino al prossimo cambio di rete.
+- Quando il PC passa a un'altra rete (nessun indirizzo e nessun gateway in comune con quella di prima, oppure entrando o
+  uscendo dalla rete del server; stabile per qualche secondo) la VPN si riaccende e ricomincia dal primo tentativo, anche
+  se WireGuard normale stava funzionando: arrivando su una rete che lo blocca (per esempio il Wi-Fi dell'ufficio dopo il
+  5G) si passa al collegamento via HTTPS in circa 20 secondi invece che dopo 5 minuti, e dal collegamento via HTTPS si
+  torna a WireGuard normale dove passa, che è più veloce. Una scheda di rete in più o in meno (cavo e Wi-Fi insieme col
+  Wi-Fi che va e viene, dock, hotspot USB) non riaccende niente, come un Wi-Fi che cade e torna con gli stessi indirizzi;
+  con una rete che cambia di continuo la VPN si riaccende al più una volta al minuto.
 - Col collegamento via HTTPS il primo contatto col server non aspetta: il primo pacchetto di WireGuard, partito prima che
   la connessione HTTPS fosse pronta, si manda appena è aperta.
 - Lo stato nell'icona e nella plancia dice «Connesso via HTTPS» quando si usa il collegamento di riserva; il registro del
@@ -25,13 +32,21 @@
   le reti che bloccano WireGuard dopo qualche minuto invece che subito, e per le prove.
 - Funziona anche con l'uscita da casa (tutto il traffico dal server) e con un proxy di sistema senza password. Se non si
   riesce a sapere quale indirizzo tenere fuori dalla VPN (per esempio un server raggiungibile solo in IPv6) l'uscita da
-  casa risulta «non disponibile», la VPN resta accesa senza e marshmelloVPN riprova da solo ogni 5 minuti. Il certificato
+  casa risulta «non disponibile», la VPN resta accesa senza e marshmelloVPN riprova da solo ogni 5 minuti. Se con l'uscita
+  da casa il server non risponde per 45 secondi l'uscita si sospende per 5 minuti, anche mentre si provano i vari
+  collegamenti, così il PC non resta senza Internet. Il certificato
   del server non si controlla, di proposito: dentro passa solo WireGuard, già cifrato e autenticato, e così il
   collegamento passa anche dai firewall che ispezionano HTTPS.
 - Serve il server rdpm-sync 1.3.0 o più nuovo. Con un server più vecchio (o un proxy che non lascia passare il
   collegamento) il registro dice «Il server non ha risposto al collegamento via HTTPS (HTTP 404): se il server non è
   aggiornato va aggiornato.» e la VPN funziona come prima; il collegamento via HTTPS si riprova quando il PC cambia rete, e
   comunque dopo un'ora.
+
+**Servizio più robusto**
+- Un errore imprevisto nel servizio della VPN lo fermava, e la VPN restava spenta fino al riavvio del PC. Ora l'errore
+  finisce nel registro (al più una riga al minuto) e il servizio continua.
+- Il registro del servizio (`servizio.log`) oltre 5 MB diventa `servizio.log.1` e si riparte da un file nuovo: non cresce
+  più senza fine.
 
 ## 2.3.0
 

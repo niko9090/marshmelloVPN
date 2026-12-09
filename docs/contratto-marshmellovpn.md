@@ -37,15 +37,22 @@ di quel repository. marshmelloVPN usa solo questa parte:
   passa solo WireGuard, già cifrato), proxy di sistema, riapertura dopo 1, 2, 5 e poi 15 s (di nuovo da 1 s solo dopo una
   connessione utile: almeno un datagramma dal server o 30 s aperta). L'ultimo inizio di handshake (tipo 1) arrivato col
   WebSocket chiuso si manda appena si apre, se ha meno di 5 s (il REKEY_TIMEOUT di WireGuard). Risposta `404`, o `400`/`426` all'upgrade = relay
-  assente (server vecchio, o un proxy che non lo lascia passare): non si riprova finché gli indirizzi IPv4 del PC non sono
-  diversi da quelli dell'accensione di quel tentativo, e comunque per un'ora. Con l'uscita da casa resta fuori dalle rotte
+  assente (server vecchio, o un proxy che non lo lascia passare): non si riprova finché il PC non è su un'altra rete
+  rispetto all'accensione di quel tentativo (stessa regola del cambio di rete, sotto), e comunque per un'ora. Con l'uscita
+  da casa resta fuori dalle rotte
   del tunnel l'IPv4 del server del relay, o del proxy se il ponte ne usa uno (allora il nome del server non si risolve);
   se in 3 s non si trova, il tunnel si accende senza uscita, l'uscita risulta `NonDisponibile` (stesso valore di stato.txt,
   con il motivo nel registro) e la ricerca si rifà in sottofondo ogni 5 minuti senza spegnere il tunnel: trovato
-  l'indirizzo, si riaccende con l'uscita. Senza indirizzo il ponte va comunque al nome. Cambio di rete: se la rete del PC
-  (indirizzi IPv4 e gateway IPv4) è diversa da quella dell'accensione e la stessa rete nuova dura 6 s, il servizio
-  riaccende dal primo modo, in qualunque modo sia (anche in UDP), al più una volta ogni 60 s. Codice:
-  `src/MarshmelloVpn.Core/VpnRelay.cs`, `VpnRelayBridge.cs` e `VpnRelayRoute.cs`.
+  l'indirizzo, si riaccende con l'uscita. Senza indirizzo il ponte va comunque al nome. Uscita da casa senza handshake:
+  i 45 s che la sospendono (per 5 minuti) si contano dalla sua accensione, non dall'inizio di ogni tentativo; si azzerano
+  solo quando l'uscita cambia o arriva un handshake. Cambio di rete: se la rete del PC non ha nessun indirizzo IPv4 e
+  nessun gateway IPv4 in comune con quella dell'accensione, oppure il PC è passato dentro o fuori la rete del server, e la
+  stessa rete nuova dura 6 s, il servizio riaccende dal primo modo, in qualunque modo sia (anche in UDP), al più una volta
+  ogni 60 s; una scheda in più o in meno non conta, e una lettura delle schede che fallisce vale come l'ultima rete letta.
+  Relay «conosciuto» senza «sempre via HTTPS»: dopo 15 minuti una sola riprova dal primo modo (se l'UDP non risponde si
+  torna al relay; la prossima riprova solo dopo un cambio di rete o un riavvio del servizio). Un giro completo dei modi
+  senza handshake: il tentativo dopo dura 2 minuti in più. Codice: `src/MarshmelloVpn.Core/VpnRelay.cs`,
+  `VpnRelayBridge.cs`, `VpnRelayRoute.cs` e `src/RdpManagerVpn/ClientSupervisor.cs`.
 - Le prove usano un server finto con le stesse risposte (`tests/MarshmelloVpn.Tests/FakeSyncServer.cs`).
 
 ## 2. File di configurazione `.rdpmconfig`
@@ -100,7 +107,7 @@ Questi nomi non cambiano dalla 1.x (quando il client stava nel repository RdpMan
 | Chiave di disinstallazione | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{3B1E6C52-8A4D-4F0B-9D27-5C61A7E0F4B9}_is1` (vista a 64 bit), con `InstallLocation` (cartella, con la barra finale) e `DisplayVersion` (per esempio `2.0.0`) |
 | Profilo del tunnel | `%ProgramData%\RdpManagerVPN\vpn.conf`, leggibile **solo** da SYSTEM e amministratori (contiene la chiave privata). Formato .conf di WireGuard; nella sezione `[Peer]` anche le chiavi facoltative `LanEndpoint` (IP:porta del server nella sua LAN) e `Relay` (`wss://…` del collegamento via HTTPS; se manca o non è valido: `wss://<host dell'endpoint>:8443/v1/vpn/relay`. Un `Relay` sbagliato non rende mai invalido il profilo: si ignora, con un avviso nel registro del servizio) |
 | Impostazioni | `%ProgramData%\RdpManagerVPN\impostazioni.json` (`AvviaConWindows`, `RiconnettiDaSolo`, `UscitaDaCasa`, `SempreViaHttps`: «Collegamento sempre via HTTPS» invece di automatico) |
-| Registro del servizio | `%ProgramData%\RdpManagerVPN\servizio.log` |
+| Registro del servizio | `%ProgramData%\RdpManagerVPN\servizio.log`; oltre 5 MB diventa `servizio.log.1` (il vecchio si sovrascrive) e si riparte da un file nuovo |
 | Avvio dell'icona | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`, valore `RdpManagerVPN` = `"...\RdpManagerVpn.exe" --avvio-automatico` |
 | Adattatore di rete | `RdpManagerVPN` (wireguard-nt) |
 
