@@ -52,14 +52,21 @@ public static class VpnRelay
     }
 
     /// <summary>
-    /// L'indirizzo del relay per il profilo, nel primo caso che si applica: 1) la chiave <c>Relay</c> del profilo;
-    /// 3) dal nome dell'endpoint pubblico (<see cref="FromEndpoint"/>). La regola 2 (<see cref="FromServerUrl"/>) la usa
-    /// l'app quando scrive il profilo: il servizio conosce solo vpn.conf. Null se non si ricava niente.
+    /// L'indirizzo del relay per il profilo, nel primo caso che si applica: 1) la chiave <c>Relay</c> del profilo, se è
+    /// valida; 3) dal nome dell'endpoint pubblico (<see cref="FromEndpoint"/>). La regola 2 (<see cref="FromServerUrl"/>) la
+    /// usa l'app quando scrive il profilo: il servizio conosce solo vpn.conf. Null se non si ricava niente.
     /// </summary>
     public static Uri? AddressFor(WireGuardConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
         return config.Relay.Length > 0 && TryParse(config.Relay, out var fromProfile) ? fromProfile : FromEndpoint(config.Endpoint);
+    }
+
+    /// <summary>Vero se il profilo ha una chiave <c>Relay</c> ma non valida (si ignora: vale la regola 3).</summary>
+    public static bool HasInvalidRelayKey(WireGuardConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return config.Relay.Length > 0 && !TryParse(config.Relay, out _);
     }
 
     /// <summary>Regola 2: dall'indirizzo <c>https://</c> del server dell'account, stesso host e stessa porta; il percorso si sostituisce.</summary>

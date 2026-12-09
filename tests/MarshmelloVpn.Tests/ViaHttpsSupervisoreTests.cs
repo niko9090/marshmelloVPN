@@ -304,6 +304,16 @@ public sealed class ViaHttpsSupervisoreTests
     }
 
     [Fact]
+    public void RelayNonValidoNelProfilo_TunnelAccesoLoStesso_UnAvvisoUnaVolta_EValeLaRegola3()
+    {
+        var rig = new Rig(ConfWithLan("Relay = https://sbagliato.example.com/relay\n"), Elsewhere);
+        rig.Run(110);                              // pubblico, relay, LAN, di nuovo pubblico…
+        Assert.Equal([Public, Bridge, Lan, Public], rig.Hosts.Take(4));
+        Assert.Equal(new Uri("wss://203.0.113.5:8443/v1/vpn/relay"), rig.Bridges[0].Address);
+        Assert.Single(rig.Log, l => l.Contains("Relay") && l.Contains("ignoro"));
+    }
+
+    [Fact]
     public void NomeDelRelayCheNonSiRisolve_TentativoFallito_SiPassaAlModoDopo()
     {
         var rig = new Rig(ConfWithLan(), Elsewhere) { Resolve = _ => throw new InvalidOperationException("Impossibile risolvere 203.0.113.5.") };

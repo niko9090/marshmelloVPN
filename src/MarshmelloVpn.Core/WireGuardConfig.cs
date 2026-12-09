@@ -33,8 +33,8 @@ public sealed record WireGuardConfig
     /// </summary>
     public string LanEndpoint { get; init; } = "";
     /// <summary>
-    /// Indirizzo del collegamento di riserva via HTTPS (<c>wss://…</c>), facoltativo: se manca il servizio lo ricava
-    /// dall'endpoint pubblico. Vedi <see cref="VpnRelay"/>.
+    /// Indirizzo del collegamento di riserva via HTTPS (<c>wss://…</c>), facoltativo: se manca, o non è valido, il servizio
+    /// lo ricava dall'endpoint pubblico. Non rende mai invalido il profilo. Vedi <see cref="VpnRelay"/>.
     /// </summary>
     public string Relay { get; init; } = "";
     public string AllowedIPs { get; init; } = VpnDefaults.Network;
@@ -57,8 +57,8 @@ public sealed record WireGuardConfig
             errors.Add("L'endpoint deve essere nome-o-IP:porta, per esempio vpn.example.com:51820.");
         if (LanEndpoint.Length > 0 && !TryParseEndpoint(LanEndpoint, out _, out _))
             errors.Add("LanEndpoint deve essere nome-o-IP:porta, per esempio 192.168.1.10:51820.");
-        if (Relay.Length > 0 && !VpnRelay.TryParse(Relay, out _))
-            errors.Add("Relay deve essere un indirizzo wss://, per esempio wss://sync.example.com:8443/v1/vpn/relay.");
+        // Relay non si controlla qui: un valore sbagliato non deve fermare il tunnel (nemmeno in UDP). Il servizio lo
+        // ignora, lo scrive nel registro e ricava l'indirizzo dall'endpoint (VpnRelay.AddressFor).
         var allowed = AllowedIPs.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (allowed.Length == 0 || !allowed.All(a => TryParseCidr(a, out _, out _)))
             errors.Add("AllowedIPs deve contenere reti IPv4 con prefisso (per esempio 10.66.0.0/24).");

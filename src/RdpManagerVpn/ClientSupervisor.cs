@@ -85,6 +85,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private Uri? _relayAddress;         // indirizzo del relay per il profilo acceso (null = niente relay)
     private bool _relayMissing;         // il server non ha il relay: per il resto della sessione non si prova più
     private bool _alwaysRelayApplied;   // il tunnel acceso segue «sempre via HTTPS»
+    private string? _invalidRelayWarned; // chiave Relay non valida già scritta nel registro (una volta per valore)
     private IVpnRelayBridge? _bridge;
     private DateTime _nextAttemptUtc = DateTime.MinValue;
 
@@ -271,6 +272,12 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             _networkMovedSinceUtc = null;
             _addressesAtStart = AddressKey(local);
             _addressesChangedSinceUtc = null;
+            if (relayBridge is not null && VpnRelay.HasInvalidRelayKey(cfg) && _invalidRelayWarned != cfg.Relay)
+            {
+                // un Relay sbagliato non ferma il tunnel: si ignora e vale la regola 3 (dall'endpoint)
+                _invalidRelayWarned = cfg.Relay;
+                log($"La chiave Relay di vpn.conf non è un indirizzo wss:// valido: la ignoro e uso {VpnRelay.FromEndpoint(cfg.Endpoint)?.AbsoluteUri ?? "solo WireGuard in UDP"}.");
+            }
             _relayAddress = relayBridge is not null && !_relayMissing ? VpnRelay.AddressFor(cfg) : null;
             bool always = WantsAlwaysRelay(settings);
             if (always != _alwaysRelayApplied)

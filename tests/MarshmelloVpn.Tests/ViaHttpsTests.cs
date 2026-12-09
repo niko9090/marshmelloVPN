@@ -32,11 +32,12 @@ public sealed class ViaHttpsIndirizzoTests
     [InlineData("https://relay.example.com/v1/vpn/relay")]
     [InlineData("relay.example.com:8443")]
     [InlineData("wss://")]
-    public void Profilo_RelayNonValido_SiDiceCosaNonVa(string relay)
+    public void Profilo_RelayNonValido_NonLoRendeInvalido_SiIgnoraEValeLaRegola3(string relay)
     {
         var r = ClientProfile.Check(ConfConRelay(relay));
-        Assert.False(r.Ok);
-        Assert.Contains("Relay", r.ErrorText);
+        Assert.True(r.Ok, r.ErrorText);            // il tunnel deve partire lo stesso, almeno in UDP
+        Assert.Empty(r.Config!.Validate());
+        Assert.Equal(new Uri("wss://203.0.113.5:8443/v1/vpn/relay"), VpnRelay.AddressFor(r.Config));
     }
 
     [Fact]
