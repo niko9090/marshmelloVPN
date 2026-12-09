@@ -11,17 +11,22 @@
   HTTPS (30 secondi), poi l'indirizzo di casa se il profilo ce l'ha; dentro la rete del server prima l'indirizzo di casa,
   poi quello pubblico, poi via HTTPS. Quello che funziona resta in uso finché la rete non cambia o la VPN non risponde
   più per 5 minuti.
-- Quando il PC passa a un'altra rete (gli indirizzi cambiano e restano diversi per qualche secondo) la VPN si riaccende e
+- Quando il PC passa a un'altra rete (indirizzo o gateway diversi, stabili per qualche secondo) la VPN si riaccende e
   ricomincia dal primo tentativo, anche se WireGuard normale stava funzionando: arrivando su una rete che lo blocca (per
   esempio il Wi-Fi dell'ufficio dopo il 5G) si passa al collegamento via HTTPS in circa 20 secondi invece che dopo 5
   minuti, e dal collegamento via HTTPS si torna a WireGuard normale dove passa, che è più veloce. Un Wi-Fi che cade e
-  torna con gli stessi indirizzi non riaccende niente.
+  torna con gli stessi indirizzi non riaccende niente, e con una rete che cambia di continuo la VPN si riaccende al più
+  una volta al minuto.
+- Col collegamento via HTTPS il primo contatto col server non aspetta: il primo pacchetto di WireGuard, partito prima che
+  la connessione HTTPS fosse pronta, si manda appena è aperta.
 - Lo stato nell'icona e nella plancia dice «Connesso via HTTPS» quando si usa il collegamento di riserva; il registro del
   servizio scrive per esempio «Tunnel acceso (via HTTPS: la rete blocca WireGuard)».
 - Nel menu dell'icona, «Collegamento sempre via HTTPS» salta WireGuard normale e usa subito il collegamento via HTTPS: per
   le reti che bloccano WireGuard dopo qualche minuto invece che subito, e per le prove.
-- Funziona anche con l'uscita da casa (tutto il traffico dal server) e con un proxy di sistema senza password. Il
-  certificato del server non si controlla, di proposito: dentro passa solo WireGuard, già cifrato e autenticato, e così il
+- Funziona anche con l'uscita da casa (tutto il traffico dal server) e con un proxy di sistema senza password. Se non si
+  riesce a sapere quale indirizzo tenere fuori dalla VPN (per esempio un server raggiungibile solo in IPv6) l'uscita da
+  casa risulta «non disponibile», la VPN resta accesa senza e marshmelloVPN riprova da solo ogni 5 minuti. Il certificato
+  del server non si controlla, di proposito: dentro passa solo WireGuard, già cifrato e autenticato, e così il
   collegamento passa anche dai firewall che ispezionano HTTPS.
 - Serve il server rdpm-sync 1.3.0 o più nuovo. Con un server più vecchio (o un proxy che non lascia passare il
   collegamento) il registro dice «Il server non ha risposto al collegamento via HTTPS (HTTP 404): se il server non è
