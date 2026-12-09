@@ -47,7 +47,49 @@ public static class VpnExit
     /// Le rotte da dare all'adattatore per le reti del profilo: 0.0.0.0/0 diventa 0.0.0.0/1 e 128.0.0.0/1; le altre
     /// restano come sono. Reti non valide si saltano (il profilo è già stato controllato).
     /// </summary>
-    public static IReadOnlyList<(IPAddress Network, int Prefix)> Routes(string? allowedIps)
+    public static IReadOnlyList<(IPAddress Network, int Prefix)> Routes(string? allowedIps) => Routes(allowedIps, null);
+
+    /// <summary>
+    /// Come sopra, ma <paramref name="bypass"/> (l'IPv4 del server del collegamento via HTTPS) resta fuori dal tunnel: ogni
+    /// rotta che lo contiene diventa il suo complemento (una rotta per ogni bit, dalla metà più grande al /32 accanto). Se
+    /// no, con tutto il traffico nel tunnel, il WebSocket che porta il tunnel entrerebbe nel tunnel stesso.
+    /// </summary>
+    public static IReadOnlyList<(IPAddress Network, int Prefix)> Routes(string? allowedIps, IPAddress? bypass)
+    {
+        var routes = BaseRoutes(allowedIps);
+        if (bypass is null || bypass.AddressFamily != AddressFamily.InterNetwork)
+            return routes;
+        uint ip = ToUInt(bypass);
+        var result = new List<(IPAddress, int)>();
+        foreach (var (net, len) in routes)
+        {
+            uint mask = Mask(len);
+            if ((ToUInt(net) & mask) != (ip & mask))
+            {
+                result.Add((net, len));
+                continue;
+            }
+            for (int p = len + 1; p <= 32; p++)
+            {
+                uint sibling = (ip ^ (1u << (32 - p))) & Mask(p); // lo stesso prefisso con l'ultimo bit girato: la metà senza il server
+                result.Add((FromUInt(sibling), p));
+            }
+        }
+        return result.Distinct().ToList();
+    }
+
+    private static uint Mask(int prefix) => prefix == 0 ? 0 : uint.MaxValue << (32 - prefix);
+
+    private static uint ToUInt(IPAddress ip) => System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(ip.GetAddressBytes());
+
+    private static IPAddress FromUInt(uint value)
+    {
+        var bytes = new byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(bytes, value);
+        return new IPAddress(bytes);
+    }
+
+    private static List<(IPAddress Network, int Prefix)> BaseRoutes(string? allowedIps)
     {
         var routes = new List<(IPAddress, int)>();
         foreach (var a in Split(allowedIps))

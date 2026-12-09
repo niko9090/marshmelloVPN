@@ -16,7 +16,11 @@ public sealed class VpnTunnelRunner(INtDriver driver, Func<string, IPAddress>? r
 
     public bool IsRunning => _adapter is not null;
 
-    public void Start(WireGuardConfig config, string adapterName)
+    /// <param name="routeBypass">
+    /// Col collegamento via HTTPS: l'IPv4 del server del relay, che resta fuori dalle rotte del tunnel
+    /// (<see cref="VpnExit.Routes(string?, IPAddress?)"/>). Cambiano solo le rotte dell'adattatore: le reti di WireGuard restano.
+    /// </param>
+    public void Start(WireGuardConfig config, string adapterName, IPAddress? routeBypass = null)
     {
         var errors = config.Validate();
         if (errors.Count > 0)
@@ -34,7 +38,7 @@ public sealed class VpnTunnelRunner(INtDriver driver, Func<string, IPAddress>? r
             adapter.SetConfiguration(block);
             WireGuardConfig.TryParseCidr(config.Address, out var ip, out var prefix);
             adapter.AddAddress(IPAddress.Parse(ip), prefix);
-            foreach (var (net, len) in VpnExit.Routes(config.AllowedIPs)) // 0.0.0.0/0 («uscita da casa») = due metà /1
+            foreach (var (net, len) in VpnExit.Routes(config.AllowedIPs, routeBypass)) // 0.0.0.0/0 («uscita da casa») = due metà /1
                 adapter.AddRoute(net, len);
             adapter.Up();
         }

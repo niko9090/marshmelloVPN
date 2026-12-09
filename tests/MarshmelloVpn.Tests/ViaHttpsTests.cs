@@ -194,3 +194,69 @@ public sealed class ViaHttpsIndirizzoTests
         Assert.True(VpnEndpointChoice.Apply(cfg, VpnPath.Relay, 50123).IsValid);
     }
 }
+
+/// <summary>Uscita da casa col relay: l'IPv4 del server del relay esce dalle rotte del tunnel (se no il WebSocket entrerebbe nel tunnel stesso).</summary>
+public sealed class ViaHttpsRotteTests
+{
+    private static readonly IPAddress Server = IPAddress.Parse("203.0.113.5");
+
+    private static bool Contains((IPAddress Network, int Prefix) route, IPAddress ip)
+    {
+        uint Bits(IPAddress a) => System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(a.GetAddressBytes());
+        uint mask = route.Prefix == 0 ? 0 : uint.MaxValue << (32 - route.Prefix);
+        return (Bits(route.Network) & mask) == (Bits(ip) & mask);
+    }
+
+    [Fact]
+    public void TuttoIlTraffico_IlServerDelRelayEsceComeSlash32_IlRestoResta()
+    {
+        var routes = VpnExit.Routes("10.66.0.0/24, 0.0.0.0/0", Server);
+        var text = routes.Select(r => $"{r.Network}/{r.Prefix}").ToList();
+        Assert.Contains("10.66.0.0/24", text);
+        Assert.Contains("0.0.0.0/1", text);          // la metà senza il server resta intera
+        Assert.DoesNotContain("128.0.0.0/1", text);  // quella col server diventa il suo complemento
+        Assert.Contains("203.0.113.4/32", text);
+        Assert.Equal(1 + 1 + 31, routes.Count);
+        Assert.DoesNotContain(routes, r => Contains(r, Server));
+        // ogni altro indirizzo resta nel tunnel, una volta sola
+        foreach (var ip in new[] { "8.8.8.8", "128.0.0.0", "203.0.113.4", "203.0.113.6", "203.0.112.255", "255.255.255.255", "1.2.3.4", "192.168.1.10" })
+            Assert.Single(routes, r => r.Prefix > 0 && Contains(r, IPAddress.Parse(ip)) && !(r.Network.ToString() == "10.66.0.0"));
+    }
+
+    [Fact]
+    public void SenzaRelay_OServerFuoriDalleRotte_RotteComePrima()
+    {
+        Assert.Equal(VpnExit.Routes("10.66.0.0/24, 0.0.0.0/0"), VpnExit.Routes("10.66.0.0/24, 0.0.0.0/0", null));
+        Assert.Equal(["10.66.0.0/24"], VpnExit.Routes("10.66.0.0/24", Server).Select(r => $"{r.Network}/{r.Prefix}"));
+        Assert.Equal(VpnExit.Routes("0.0.0.0/0"), VpnExit.Routes("0.0.0.0/0", IPAddress.IPv6Loopback)); // il tunnel è solo IPv4
+    }
+
+    private sealed class Adapter : MarshmelloVpn.Tunnel.INtAdapter
+    {
+        public readonly List<string> Routes = [];
+        public void SetConfiguration(byte[] block) { }
+        public void AddAddress(IPAddress ip, int prefix) { }
+        public void AddRoute(IPAddress network, int prefix) => Routes.Add($"{network}/{prefix}");
+        public void Up() { }
+        public byte[]? GetConfiguration() => null;
+        public void Dispose() { }
+    }
+
+    private sealed class Driver(Adapter adapter) : MarshmelloVpn.Tunnel.INtDriver
+    {
+        public MarshmelloVpn.Tunnel.INtAdapter Create(string name, string tunnelType) => adapter;
+    }
+
+    [Fact]
+    public void Runner_CambiaSoloLeRotteDellAdattatore()
+    {
+        var adapter = new Adapter();
+        using var runner = new MarshmelloVpn.Tunnel.VpnTunnelRunner(new Driver(adapter), _ => IPAddress.Loopback);
+        var cfg = ClientProfile.Check(VpnClientProfileTests.Conf("AllowedIPs = 10.66.0.0/24, 0.0.0.0/0\n")).Config!;
+        runner.Start(VpnEndpointChoice.Apply(cfg, VpnPath.Relay, 50123), "prova", routeBypass: Server);
+        Assert.DoesNotContain("128.0.0.0/1", adapter.Routes);
+        Assert.Contains("0.0.0.0/1", adapter.Routes);
+        Assert.Contains("203.0.113.4/32", adapter.Routes);
+        Assert.Equal(33, adapter.Routes.Count);
+    }
+}
