@@ -37,7 +37,10 @@ di quel repository. marshmelloVPN usa solo questa parte:
   passa solo WireGuard, già cifrato), proxy di sistema, riapertura dopo 1, 2, 5 e poi 15 s (di nuovo da 1 s solo dopo una
   connessione utile: almeno un datagramma dal server o 30 s aperta). Risposta `404`, o `400`/`426` all'upgrade = relay
   assente (server vecchio, o un proxy che non lo lascia passare): non si riprova finché non cambiano gli indirizzi IPv4 del
-  PC, e comunque per un'ora. Codice: `src/MarshmelloVpn.Core/VpnRelay.cs` e `VpnRelayBridge.cs`.
+  PC, e comunque per un'ora. Con l'uscita da casa resta fuori dalle rotte del tunnel l'IPv4 del server del relay, o del
+  proxy se il ponte ne usa uno (allora il nome del server non si risolve); se in 3 s non si trova, il tunnel si accende
+  senza uscita e la riprova dopo 5 minuti. Senza indirizzo il ponte va comunque al nome. Codice:
+  `src/MarshmelloVpn.Core/VpnRelay.cs`, `VpnRelayBridge.cs` e `VpnRelayRoute.cs`.
 - Le prove usano un server finto con le stesse risposte (`tests/MarshmelloVpn.Tests/FakeSyncServer.cs`).
 
 ## 2. File di configurazione `.rdpmconfig`

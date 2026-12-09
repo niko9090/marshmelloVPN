@@ -213,6 +213,88 @@ public sealed class ViaHttpsIndirizzoTests
     }
 }
 
+/// <summary>Dove va la connessione del relay: al server (nome risolto) o a un proxy di sistema, che allora risolve lui il nome.</summary>
+public sealed class ViaHttpsPercorsoTests
+{
+    private static readonly Uri Relay = new("wss://relay.example.com:8443/v1/vpn/relay");
+    private readonly List<string> _resolved = [];
+
+    private Func<string, CancellationToken, Task<IPAddress[]>> Dns(params (string Host, string Ip)[] known) => (host, _) =>
+    {
+        lock (_resolved)
+            _resolved.Add(host);
+        var found = known.Where(k => k.Host == host).Select(k => IPAddress.Parse(k.Ip)).ToArray();
+        return found.Length > 0 ? Task.FromResult(found) : throw new System.Net.Sockets.SocketException(11001); // host sconosciuto
+    };
+
+    [Fact]
+    public async Task SenzaProxy_SiRisolveIlNomeDelServer_EDaLuiSiTieneFuoriDalTunnel()
+    {
+        var route = await VpnRelayRoute.FindAsync(Relay, proxy: null, Dns(("relay.example.com", "198.51.100.7")));
+        Assert.Equal(IPAddress.Parse("198.51.100.7"), route.ServerIp);
+        Assert.Null(route.Proxy);
+        Assert.Equal(IPAddress.Parse("198.51.100.7"), route.OutsideTunnel);
+
+        var literal = await VpnRelayRoute.FindAsync(new Uri("wss://203.0.113.5:8443/v1/vpn/relay"), null, Dns());
+        Assert.Equal(IPAddress.Parse("203.0.113.5"), literal.ServerIp);
+        Assert.Equal(["relay.example.com"], _resolved); // un indirizzo non si risolve
+    }
+
+    [Fact]
+    public async Task ConProxy_IlNomeDelServerNonSiRisolve_SiTieneFuoriDalTunnelIlProxy()
+    {
+        var proxy = new WebProxy("http://proxy.azienda.example:3128");
+        var route = await VpnRelayRoute.FindAsync(Relay, proxy, Dns(("proxy.azienda.example", "192.0.2.10")));
+        Assert.Null(route.ServerIp);
+        Assert.Equal(new Uri("http://proxy.azienda.example:3128"), route.Proxy);
+        Assert.Equal(IPAddress.Parse("192.0.2.10"), route.OutsideTunnel);
+        Assert.Equal(["proxy.azienda.example"], _resolved);
+
+        var unknownProxy = await VpnRelayRoute.FindAsync(Relay, new WebProxy("http://sconosciuto.example:8080"), Dns());
+        Assert.NotNull(unknownProxy.Proxy);
+        Assert.Null(unknownProxy.OutsideTunnel); // non si sa cosa tenere fuori
+    }
+
+    [Fact]
+    public async Task ProxyCheEscludeIlServer_ConnessioneDiretta()
+    {
+        var proxy = new WebProxy("http://proxy.azienda.example:3128", false, [@"relay\.example\.com"]);
+        var route = await VpnRelayRoute.FindAsync(Relay, proxy, Dns(("relay.example.com", "198.51.100.7")));
+        Assert.Null(route.Proxy);
+        Assert.Equal(IPAddress.Parse("198.51.100.7"), route.ServerIp);
+    }
+
+    [Fact]
+    public async Task NomeCheNonSiRisolve_NessunIndirizzo_SenzaEccezioni()
+    {
+        var route = await VpnRelayRoute.FindAsync(Relay, null, Dns());
+        Assert.Null(route.ServerIp);
+        Assert.Null(route.OutsideTunnel);
+        Assert.Null((await VpnRelayRoute.FindAsync(new Uri("wss://[2001:db8::7]:8443/v1/vpn/relay"), null, Dns())).ServerIp); // solo IPv4
+    }
+
+    [Fact]
+    public void ProxyChiestoPerLIndirizzoHttps_EUnProxyCheSiRompeValeNessunProxy()
+    {
+        var seen = new List<Uri>();
+        Assert.Equal(new Uri("http://p.example:3128"), VpnRelayRoute.ProxyFor(Relay, new RecordingProxy(seen, new Uri("http://p.example:3128"))));
+        Assert.Equal(new Uri("https://relay.example.com:8443/v1/vpn/relay"), seen[0]); // come la richiesta di ClientWebSocket
+        Assert.Null(VpnRelayRoute.ProxyFor(Relay, new RecordingProxy(seen, null, broken: true)));
+        Assert.Null(VpnRelayRoute.ProxyFor(Relay, null));
+    }
+
+    private sealed class RecordingProxy(List<Uri> seen, Uri? answer, bool broken = false) : IWebProxy
+    {
+        public ICredentials? Credentials { get; set; }
+        public Uri? GetProxy(Uri destination)
+        {
+            seen.Add(destination);
+            return broken ? throw new InvalidOperationException("PAC rotto") : answer;
+        }
+        public bool IsBypassed(Uri host) => false;
+    }
+}
+
 /// <summary>Uscita da casa col relay: l'IPv4 del server del relay esce dalle rotte del tunnel (se no il WebSocket entrerebbe nel tunnel stesso).</summary>
 public sealed class ViaHttpsRotteTests
 {

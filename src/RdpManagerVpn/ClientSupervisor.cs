@@ -42,13 +42,17 @@ public static class ServicePolicy
 /// con <paramref name="relayBridge"/>, il collegamento di riserva via HTTPS per le reti che bloccano WireGuard.
 /// </summary>
 /// <param name="relayBridge">Crea il ponte del collegamento via HTTPS (null = senza: l'ordine resta quello di prima).</param>
-/// <param name="resolveRelay">Risolve il nome del server del relay in IPv4 all'accensione (prove: un finto).</param>
+/// <param name="relayRoute">
+/// Dove va la connessione del relay (diretta o da un proxy, e l'IPv4 da tenere fuori dal tunnel), cercato all'accensione col
+/// relay per al massimo <see cref="RelayLookupTimeout"/> (prove: un finto). Predefinito: <see cref="VpnRelayRoute.FindAsync"/>
+/// col proxy di sistema, lo stesso del ponte.
+/// </param>
 public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileResult> loadProfile,
     Func<ClientSettings> loadSettings, Func<DateTime> now, Action<string> log,
     Func<IReadOnlyList<System.Net.IPAddress>>? localAddresses = null,
     Func<CancellationToken, Task<bool>>? internetCheck = null,
     Func<IVpnRelayBridge>? relayBridge = null,
-    Func<string, System.Net.IPAddress>? resolveRelay = null)
+    Func<Uri, CancellationToken, Task<VpnRelayRoute>>? relayRoute = null)
 {
     /// <summary>Tentativi della prova di Internet con l'uscita accesa, prima di spegnerla da sola.</summary>
     public const int ExitProbeAttempts = 3;
@@ -62,6 +66,9 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     /// cade e torna in pochi secondi non riaccende niente.
     /// </summary>
     public static readonly TimeSpan NetworkChangeDelay = TimeSpan.FromSeconds(6);
+
+    /// <summary>All'accensione col relay, la ricerca di proxy e indirizzo del server non ferma il ciclo del servizio più di così.</summary>
+    public static readonly TimeSpan RelayLookupTimeout = TimeSpan.FromSeconds(3);
 
     private readonly Func<CancellationToken, Task<bool>> _internetCheck = internetCheck
         ?? (ct => VpnExit.InternetRespondsAsync(TimeSpan.FromSeconds(4), ct));
@@ -313,16 +320,31 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
                 _pathKnown = false;
             }
             bool exit = WantsExit(settings);
-            System.Net.IPAddress? relayIp = null;
+            System.Net.IPAddress? outsideTunnel = null;
             int relayPort = 0;
+            string viaProxy = "";
             if (_path == VpnPath.Relay)
             {
-                relayIp = (resolveRelay ?? ResolveRelayHost)(_relayAddress!.DnsSafeHost);
+                var route = FindRelayRoute(_relayAddress!);
+                if (exit && route.OutsideTunnel is null)
+                {
+                    // con tutto il traffico nel tunnel la connessione del relay ci entrerebbe: senza sapere quale indirizzo
+                    // tenere fuori si accende senza uscita (come quando il server non risponde con l'uscita) e si riprova dopo
+                    exit = false;
+                    _exitPausedUntilUtc = t + ExitPause;
+                    log("Uscita da casa sospesa per 5 minuti: non trovo l'indirizzo IPv4 del server del collegamento via HTTPS"
+                        + (route.Proxy is not null ? " (del proxy)" : "") + ", che deve restare fuori dal tunnel. Accendo senza.");
+                }
                 _bridge = relayBridge!();
-                relayPort = _bridge.Start(_relayAddress, relayIp).Port;
+                relayPort = _bridge.Start(_relayAddress!, route.ServerIp).Port; // senza indirizzo (o con un proxy) il ponte va al nome
+                if (route.OutsideTunnel is { } ip && !System.Net.IPAddress.IsLoopback(ip))
+                    outsideTunnel = ip;
+                if (route.Proxy is not null)
+                    viaProxy = $" Collegamento via HTTPS attraverso il proxy {route.Proxy.Authority}.";
             }
-            // col relay l'IPv4 del suo server resta fuori dalle rotte del tunnel (con l'uscita da casa il WebSocket ci entrerebbe)
-            runner.Start(VpnExit.Apply(VpnEndpointChoice.Apply(cfg, _path.Value, relayPort), exit), ClientPaths.AdapterName, relayIp);
+            // col relay l'IPv4 del suo server (o del proxy) resta fuori dalle rotte del tunnel: con l'uscita da casa la
+            // connessione del relay ci entrerebbe
+            runner.Start(VpnExit.Apply(VpnEndpointChoice.Apply(cfg, _path.Value, relayPort), exit), ClientPaths.AdapterName, outsideTunnel);
             _startedUtc = t;
             LastStatus = null;
             _activeProfile = cfg;
@@ -338,7 +360,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
                 _ => "endpoint pubblico",
             };
             log((_order.Count > 1 || _path == VpnPath.Relay ? $"Tunnel acceso ({how})." : "Tunnel acceso.")
-                + (exit ? " Uscita da casa: tutto il traffico passa dal server." : ""));
+                + (exit ? " Uscita da casa: tutto il traffico passa dal server." : "") + viaProxy);
         }
         catch (Exception ex)
         {
@@ -362,21 +384,25 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         return null;
     }
 
-    private static System.Net.IPAddress ResolveRelayHost(string host)
+    /// <summary>
+    /// Dove va la connessione del relay, cercato per al massimo <see cref="RelayLookupTimeout"/> (proxy di sistema e DNS
+    /// possono essere lenti: il ciclo del servizio non deve fermarsi). Se non risponde in tempo, o si rompe, vale
+    /// <see cref="VpnRelayRoute.Unknown"/>: il ponte va al nome del server invece di far fallire l'accensione.
+    /// </summary>
+    private VpnRelayRoute FindRelayRoute(Uri address)
     {
-        if (System.Net.IPAddress.TryParse(host, out var literal))
-            return literal;
+        var cts = new CancellationTokenSource(RelayLookupTimeout);
+        var find = relayRoute ?? ((uri, ct) => VpnRelayRoute.FindAsync(uri, System.Net.Http.HttpClient.DefaultProxy, null, ct));
+        var lookup = Task.Run(() => find(address, cts.Token)); // anche un proxy che risponde lento (WPAD) resta nel tempo massimo
+        _ = lookup.ContinueWith(_ => cts.Dispose(), TaskScheduler.Default);
         try
         {
-            var found = System.Net.Dns.GetHostAddresses(host, System.Net.Sockets.AddressFamily.InterNetwork);
-            if (found.Length > 0)
-                return found[0];
+            return lookup.Wait(RelayLookupTimeout) ? lookup.Result : VpnRelayRoute.Unknown;
         }
-        catch (System.Net.Sockets.SocketException ex)
+        catch (AggregateException)
         {
-            throw new InvalidOperationException($"Impossibile risolvere {host} (collegamento via HTTPS).", ex);
+            return VpnRelayRoute.Unknown;
         }
-        throw new InvalidOperationException($"Impossibile risolvere {host} (collegamento via HTTPS).");
     }
 
     private void StopTunnel(DateTime t)

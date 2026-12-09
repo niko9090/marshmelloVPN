@@ -79,14 +79,15 @@ public sealed class ViaHttpsSupervisoreTests
         public readonly List<DateTime> Starts = [];
         public readonly List<string> Log = [];
         public readonly List<FakeBridge> Bridges = [];
-        public readonly List<string> Resolved = [];        // i nomi del relay risolti all'accensione
+        public readonly List<string> Resolved = [];        // i nomi del relay cercati all'accensione
         public readonly List<Adapter> Adapters = [];
         public DateTime Now = T0;
         public IReadOnlyList<IPAddress> Local;
         public ClientSettings Settings = new();
         public Func<string, bool> AnswersOn = _ => false;  // su quale strada il server risponde
         public HttpStatusCode? RelayMissing;               // il server (o un proxy) risponde 404/400/426 all'upgrade
-        public Func<string, IPAddress> Resolve = _ => RelayIp;
+        public Func<Uri, VpnRelayRoute> Route = _ => new VpnRelayRoute(RelayIp); // dove va il relay (diretto, proxy, non si sa)
+        public Func<Uri, CancellationToken, Task<VpnRelayRoute>>? RouteAsync;      // per una ricerca lenta
         public readonly ClientSupervisor Sup;
 
         public Rig(string conf, IReadOnlyList<IPAddress> local, bool withRelay = true)
@@ -96,7 +97,12 @@ public sealed class ViaHttpsSupervisoreTests
             Sup = new ClientSupervisor(runner, () => ClientProfile.Check(conf), () => Settings, () => Now, Log.Add, () => Local,
                 internetCheck: _ => Task.FromResult(true),
                 relayBridge: withRelay ? () => { var b = new FakeBridge(40000 + Bridges.Count, RelayMissing); Bridges.Add(b); return b; } : null,
-                resolveRelay: h => { Resolved.Add(h); return Resolve(h); });
+                relayRoute: (uri, ct) =>
+                {
+                    lock (Resolved)
+                        Resolved.Add(uri.DnsSafeHost);
+                    return RouteAsync?.Invoke(uri, ct) ?? Task.FromResult(Route(uri));
+                });
         }
 
         /// <summary>Il ciclo del servizio per <paramref name="seconds"/> secondi, un passo ogni 2.</summary>
@@ -342,15 +348,77 @@ public sealed class ViaHttpsSupervisoreTests
         Assert.Single(rig.Log, l => l.Contains("Relay") && l.Contains("ignoro"));
     }
 
-    [Fact]
-    public void NomeDelRelayCheNonSiRisolve_TentativoFallito_SiPassaAlModoDopo()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NomeDelRelayCheNonSiRisolve_SiProvaColNome_ELAccensioneNonFallisce(bool lookupThrows)
     {
-        var rig = new Rig(ConfWithLan(), Elsewhere) { Resolve = _ => throw new InvalidOperationException("Impossibile risolvere 203.0.113.5.") };
-        rig.Run(26);                               // pubblico: nessuna risposta, si passa al relay, che non parte
-        Assert.Contains(rig.Log, l => l.Contains("Accensione non riuscita"));
-        rig.Run((int)ServicePolicy.RetryDelay.TotalSeconds + 4);
-        Assert.Equal([Public, Lan], rig.Hosts);
-        Assert.Empty(rig.Bridges);
+        var rig = new Rig(ConfWithLan(), Elsewhere)
+        {
+            Route = _ => lookupThrows ? throw new InvalidOperationException("guasto di prova") : VpnRelayRoute.Unknown,
+            AnswersOn = h => h == Bridge,
+        };
+        rig.Run(26);                               // pubblico: nessuna risposta; il relay parte anche senza indirizzo
+        Assert.Equal([Public, Bridge], rig.Hosts);
+        Assert.Null(rig.Bridges[0].ServerIp);      // il ponte va al nome
+        Assert.DoesNotContain(rig.Log, l => l.Contains("Accensione non riuscita"));
+    }
+
+    [Fact]
+    public void ConUnProxy_IlPonteVaAlProxy_EConLUscitaDaCasaEsceDalleRotteIlProxy()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere)
+        {
+            Route = _ => new VpnRelayRoute(null, new Uri("http://proxy.azienda.example:3128"), IPAddress.Parse("192.0.2.10")),
+            Settings = new ClientSettings { SempreViaHttps = true, UscitaDaCasa = true },
+            AnswersOn = h => h == Bridge,
+        };
+        rig.Run(2);
+        Assert.Null(rig.Bridges[0].ServerIp);      // il nome del server lo risolve il proxy
+        var routes = rig.Adapters[0].Routes;
+        Assert.Contains("0.0.0.0/1", routes);      // l'uscita è accesa…
+        Assert.DoesNotContain("128.0.0.0/1", routes);
+        Assert.Contains("192.0.2.11/32", routes);  // …ma il proxy (192.0.2.10) resta fuori dal tunnel
+        Assert.Contains(rig.Log, l => l.Contains("proxy.azienda.example:3128"));
+    }
+
+    [Fact]
+    public void UscitaDaCasa_SenzaIndirizzoDaTenereFuori_AccendeSenzaUscita_LoScrive_ERiprovaDopoCinqueMinuti()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere)
+        {
+            Route = _ => VpnRelayRoute.Unknown,
+            Settings = new ClientSettings { SempreViaHttps = true, UscitaDaCasa = true },
+            AnswersOn = h => h == Bridge,
+        };
+        rig.Run(2);
+        Assert.Equal([Bridge], rig.Hosts);
+        Assert.DoesNotContain("0.0.0.0/1", rig.Adapters[0].Routes); // senza uscita: la connessione del relay non entra nel tunnel
+        Assert.Single(rig.Log, l => l.Contains("Uscita da casa sospesa"));
+        rig.Run(120);
+        Assert.Single(rig.Hosts);                  // e non si riaccende di continuo
+        Assert.Equal(VpnExitState.InVerifica, rig.Sup.ExitState(rig.Settings));
+
+        rig.Route = _ => new VpnRelayRoute(RelayIp); // il nome ora si risolve
+        rig.Run((int)ClientSupervisor.ExitPause.TotalSeconds);
+        Assert.Equal([Bridge, Bridge], rig.Hosts);
+        Assert.Contains("0.0.0.0/1", rig.Adapters[^1].Routes);
+        Assert.Contains("198.51.100.6/32", rig.Adapters[^1].Routes);
+    }
+
+    [Fact]
+    public void RicercaDelRelayLenta_IlCicloSiFermaAlPiuTreSecondi_EIlPonteVaAlNome()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere)
+        {
+            RouteAsync = (_, _) => new TaskCompletionSource<VpnRelayRoute>().Task, // non risponde mai
+            Settings = new ClientSettings { SempreViaHttps = true },
+        };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        rig.Run(2);
+        Assert.InRange(clock.Elapsed, TimeSpan.FromSeconds(2.5), TimeSpan.FromSeconds(6));
+        Assert.Equal([Bridge], rig.Hosts);
+        Assert.Null(rig.Bridges[0].ServerIp);
     }
 
     [Fact]
