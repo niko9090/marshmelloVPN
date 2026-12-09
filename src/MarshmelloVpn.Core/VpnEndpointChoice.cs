@@ -35,6 +35,27 @@ public static class VpnEndpointChoice
         }
     }
 
+    /// <summary>
+    /// I gateway IPv4 delle schede di rete attive (senza 0.0.0.0): con gli indirizzi di <see cref="LocalAddresses"/> dicono
+    /// su che rete è il PC (una rete diversa può dare lo stesso indirizzo). Vuoto se il sistema non risponde.
+    /// </summary>
+    public static IReadOnlyList<IPAddress> LocalGateways()
+    {
+        try
+        {
+            return System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up
+                            && n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                .SelectMany(n => n.GetIPProperties().GatewayAddresses.Select(g => g.Address))
+                .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any))
+                .ToList();
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException)
+        {
+            return [];
+        }
+    }
+
     /// <summary>Vero se uno degli indirizzi locali sta nella stessa /24 dell'IP del server (endpoint LAN come IP:porta).</summary>
     public static bool OnServerLan(string? lanEndpoint, IEnumerable<IPAddress> localAddresses)
     {

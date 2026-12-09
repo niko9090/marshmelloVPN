@@ -47,12 +47,17 @@ public static class ServicePolicy
 /// relay per al massimo <see cref="RelayLookupTimeout"/> (prove: un finto). Predefinito: <see cref="VpnRelayRoute.FindAsync"/>
 /// col proxy di sistema, lo stesso del ponte.
 /// </param>
+/// <param name="localGateways">
+/// I gateway IPv4 del PC, che con gli indirizzi dicono su che rete è (predefinito <see cref="VpnEndpointChoice.LocalGateways"/>;
+/// con <paramref name="localAddresses"/> finto e senza questo, nessun gateway).
+/// </param>
 public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileResult> loadProfile,
     Func<ClientSettings> loadSettings, Func<DateTime> now, Action<string> log,
     Func<IReadOnlyList<System.Net.IPAddress>>? localAddresses = null,
     Func<CancellationToken, Task<bool>>? internetCheck = null,
     Func<IVpnRelayBridge>? relayBridge = null,
-    Func<Uri, CancellationToken, Task<VpnRelayRoute>>? relayRoute = null)
+    Func<Uri, CancellationToken, Task<VpnRelayRoute>>? relayRoute = null,
+    Func<IReadOnlyList<System.Net.IPAddress>>? localGateways = null)
 {
     /// <summary>Tentativi della prova di Internet con l'uscita accesa, prima di spegnerla da sola.</summary>
     public const int ExitProbeAttempts = 3;
@@ -67,8 +72,14 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     /// </summary>
     public static readonly TimeSpan NetworkChangeDelay = TimeSpan.FromSeconds(6);
 
+    /// <summary>Fra due riaccensioni per cambio di rete almeno così: con indirizzi che cambiano di continuo il tunnel deve poter fare l'handshake.</summary>
+    public static readonly TimeSpan NetworkRestartMinInterval = TimeSpan.FromSeconds(60);
+
     /// <summary>All'accensione col relay, la ricerca di proxy e indirizzo del server non ferma il ciclo del servizio più di così.</summary>
     public static readonly TimeSpan RelayLookupTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>Con l'uscita trattenuta la ricerca si rifà in sottofondo ogni <see cref="ExitPause"/>; oltre questo tempo si abbandona.</summary>
+    public static readonly TimeSpan RouteSearchTimeout = TimeSpan.FromSeconds(15);
 
     private readonly Func<CancellationToken, Task<bool>> _internetCheck = internetCheck
         ?? (ct => VpnExit.InternetRespondsAsync(TimeSpan.FromSeconds(4), ct));
@@ -80,7 +91,10 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private int _exitProbeFailures;
     private DateTime _exitProbeNextUtc;
     private DateTime _exitPausedUntilUtc = DateTime.MinValue; // nessuna risposta del server con l'uscita: pausa prima di riprovare
-    private bool _exitWithheld;    // col relay non si è trovato l'IPv4 da tenere fuori: uscita trattenuta fino alla prossima accensione vera
+    private bool _exitWithheld;    // col relay non si è trovato l'IPv4 da tenere fuori: uscita trattenuta, si cerca in sottofondo
+    private Task<VpnRelayRoute>? _routeSearch;   // la ricerca in sottofondo in corso (uscita trattenuta)
+    private DateTime _routeSearchNextUtc, _routeSearchGiveUpUtc;
+    private (Uri Address, VpnRelayRoute Route)? _routeFound; // trovata in sottofondo: la usa la prossima accensione
     private VpnPath? _path;        // modo in uso (null = da scegliere dall'inizio): ricordato finché il servizio gira
     private bool _pathKnown;       // il modo in uso ha già dato un handshake («conosciuto»: si resta lì)
     private IReadOnlyList<VpnPath> _order = [VpnPath.Pubblico];
@@ -88,7 +102,9 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private string _lanEndpoint = "";
     private bool _lanSeen;              // il PC era nella rete del server quando si è acceso il tunnel
     private string _addressesAtStart = "";  // gli IPv4 del PC all'accensione
+    private string? _addressesPending;      // la rete nuova (diversa da quella dell'accensione) che deve restare uguale per 6 s
     private DateTime? _addressesChangedSinceUtc;
+    private DateTime _lastNetworkRestartUtc = DateTime.MinValue;
     private Uri? _relayAddress;         // indirizzo del relay per il profilo acceso (null = niente relay)
     private bool _relayMissing;         // 404/400/426 all'upgrade: il relay non si prova finché la rete non cambia (o per un'ora)
     private DateTime _relayMissingSinceUtc;
@@ -108,7 +124,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     /// <summary>Lo stato dell'uscita da casa per le impostazioni date (per il file di stato).</summary>
     public VpnExitState ExitState(ClientSettings settings) =>
         !settings.UscitaDaCasa ? VpnExitState.Spenta
-        : _exitUnavailable ? VpnExitState.NonDisponibile
+        : _exitUnavailable || _exitWithheld ? VpnExitState.NonDisponibile
         : _exitApplied && _exitVerified ? VpnExitState.Attiva
         : VpnExitState.InVerifica;
 
@@ -119,21 +135,32 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
 
     private IReadOnlyList<System.Net.IPAddress> Local() => (localAddresses ?? VpnEndpointChoice.LocalAddresses)();
 
+    private IReadOnlyList<System.Net.IPAddress> Gateways()
+        => localGateways is not null ? localGateways()
+            : localAddresses is null ? VpnEndpointChoice.LocalGateways()
+            : []; // indirizzi finti senza gateway finti: nessun gateway (le prove non leggono la rete vera)
+
     /// <summary>
-    /// Vero se gli indirizzi IPv4 del PC sono diversi da quelli dell'accensione da almeno <see cref="NetworkChangeDelay"/>.
-    /// Senza indirizzi (Wi-Fi giù) si aspetta che tornino; se tornano gli stessi non è cambiato niente. Il confronto è con la
-    /// rete vista all'accensione (di ogni tentativo), non con l'endpoint in uso: passare da un modo all'altro non rimbalza.
+    /// Vero se la rete del PC (indirizzi IPv4 e gateway, <see cref="NetworkKey"/>) è diversa da quella dell'accensione e la
+    /// stessa rete nuova dura da almeno <see cref="NetworkChangeDelay"/>: se cambia ancora (A→B→C) il tempo riparte. Senza
+    /// indirizzi (Wi-Fi giù) si aspetta che tornino; se tornano gli stessi non è cambiato niente. Il confronto è con la rete
+    /// vista all'accensione (di ogni tentativo), non con l'endpoint in uso: passare da un modo all'altro non rimbalza.
     /// </summary>
     private bool AddressesChanged(DateTime t)
     {
-        var key = AddressKey(Local());
+        var key = NetworkKey(Local());
         if (key.Length == 0 || key == _addressesAtStart)
         {
+            _addressesPending = null;
             _addressesChangedSinceUtc = null;
             return false;
         }
-        _addressesChangedSinceUtc ??= t;
-        return t - _addressesChangedSinceUtc.Value >= NetworkChangeDelay;
+        if (key != _addressesPending)
+        {
+            _addressesPending = key;
+            _addressesChangedSinceUtc = t;
+        }
+        return t - _addressesChangedSinceUtc!.Value >= NetworkChangeDelay;
     }
 
     /// <summary>Perché riprovare il relay dopo una risposta «senza relay» (null = non ancora): è passata un'ora o la rete è cambiata.</summary>
@@ -141,13 +168,26 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     {
         if (t - _relayMissingSinceUtc >= VpnRelay.MissingRetryAfter)
             return "è passata un'ora";
-        var key = AddressKey(Local());
+        var key = NetworkKey(Local());
         return key.Length > 0 && key != _addressesAtMissing ? "la rete è cambiata" : null;
     }
 
-    private static string AddressKey(IEnumerable<System.Net.IPAddress> local) => string.Join(",", local
-        .Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a))
-        .Select(a => a.ToString()).Order(StringComparer.Ordinal));
+    /// <summary>
+    /// La rete del PC in una stringa: gli IPv4 (senza loopback) e i gateway IPv4, così una rete diversa che dà lo stesso
+    /// indirizzo conta come un cambio. Vuota senza indirizzi IPv4.
+    /// </summary>
+    private string NetworkKey(IEnumerable<System.Net.IPAddress> local)
+    {
+        static string Join(IEnumerable<System.Net.IPAddress> list) => string.Join(",", list
+            .Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a)
+                        && !a.Equals(System.Net.IPAddress.Any))
+            .Select(a => a.ToString()).Distinct().Order(StringComparer.Ordinal));
+        var addresses = Join(local);
+        if (addresses.Length == 0)
+            return "";
+        var gateways = Join(Gateways());
+        return gateways.Length == 0 ? addresses : $"{addresses} via {gateways}";
+    }
 
     /// <summary>Un passo. Restituisce false se il servizio deve arrendersi (errore e riconnessione disattivata).</summary>
     public bool Tick()
@@ -201,8 +241,9 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         }
         bool viaHttps = _path == VpnPath.Relay;
         LastStatus = runner.ReadStatus() is { } read ? read with { StartedUtc = _startedUtc, ViaHttps = viaHttps } : null;
-        if (settings.RiconnettiDaSolo && AddressesChanged(t))
+        if (settings.RiconnettiDaSolo && AddressesChanged(t) && t - _lastNetworkRestartUtc >= NetworkRestartMinInterval)
         {
+            _lastNetworkRestartUtc = t; // con indirizzi che cambiano di continuo, al più una riaccensione al minuto
             // Il PC è su un'altra rete (portatile uscito di casa o rientrato, arrivato in azienda, sveglio altrove): si
             // ricomincia dal primo modo in qualunque modo si sia, anche se l'UDP in uso funzionava. Senza riaccendere nessun
             // handshake nuovo parte prima del rinnovo, e una rete che blocca WireGuard si scoprirebbe solo dopo 5 minuti.
@@ -216,6 +257,8 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             StopTunnel(t);
             return true;
         }
+        if (_exitWithheld && WantsExit(settings) && CheckWithheldExit(t))
+            return true;
         if (_exitApplied && !_exitVerified && LastStatus?.LastHandshakeUtc is not null && CheckExit(t))
             return true;
         if (_exitApplied && !_exitVerified && LastStatus?.LastHandshakeUtc is null && t - _startedUtc > ExitHandshakeTimeout)
@@ -280,7 +323,8 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             _hasLan = cfg.LanEndpoint.Length > 0;
             _lanEndpoint = cfg.LanEndpoint;
             _lanSeen = _hasLan && VpnEndpointChoice.OnServerLan(cfg.LanEndpoint, local);
-            _addressesAtStart = AddressKey(local);
+            _addressesAtStart = NetworkKey(local);
+            _addressesPending = null;
             _addressesChangedSinceUtc = null;
             if (relayBridge is not null && VpnRelay.HasInvalidRelayKey(cfg) && _invalidRelayWarned != cfg.Relay)
             {
@@ -304,12 +348,16 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             }
             bool exit = WantsExit(settings);
             _exitWithheld = false;
+            _routeSearch = null; // una ricerca in sottofondo ancora in corso non serve più
             System.Net.IPAddress? outsideTunnel = null;
             int relayPort = 0;
             string viaProxy = "";
             if (_path == VpnPath.Relay)
             {
-                var route = FindRelayRoute(_relayAddress!);
+                // l'indirizzo appena trovato in sottofondo (uscita trattenuta) si usa così com'è: cercarlo di nuovo col
+                // tempo massimo di 3 s potrebbe fallire ancora (DNS lento)
+                var route = _routeFound is { } found && found.Address == _relayAddress ? found.Route : FindRelayRoute(_relayAddress!);
+                _routeFound = null;
                 if (exit && route.OutsideTunnel is null)
                 {
                     // con tutto il traffico nel tunnel la connessione del relay ci entrerebbe: senza sapere quale indirizzo
@@ -317,9 +365,9 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
                     // ogni volta un tunnel che funziona per poi non trovare di nuovo l'indirizzo farebbe cadere la VPN)
                     exit = false;
                     _exitWithheld = true;
-                    log("Uscita da casa sospesa: non trovo l'indirizzo IPv4 del server del collegamento via HTTPS"
-                        + (route.Proxy is not null ? " (del proxy)" : "") + ", che deve restare fuori dal tunnel. Accendo senza"
-                        + " e riprovo alla prossima riaccensione (cambio di rete o di impostazioni).");
+                    _routeSearchNextUtc = t + ExitPause;
+                    log($"Uscita da casa sospesa: col collegamento via HTTPS non trovo l'indirizzo {(route.Proxy is not null ? "del proxy" : "del server")}"
+                        + " da tenere fuori dal tunnel. Accendo senza uscita e lo cerco di nuovo ogni 5 minuti, senza spegnere la VPN.");
                 }
                 _bridge = relayBridge!();
                 relayPort = _bridge.Start(_relayAddress!, route.ServerIp).Port; // senza indirizzo (o con un proxy) il ponte va al nome
@@ -377,10 +425,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     /// </summary>
     private VpnRelayRoute FindRelayRoute(Uri address)
     {
-        var cts = new CancellationTokenSource(RelayLookupTimeout);
-        var find = relayRoute ?? ((uri, ct) => VpnRelayRoute.FindAsync(uri, System.Net.Http.HttpClient.DefaultProxy, null, ct));
-        var lookup = Task.Run(() => find(address, cts.Token)); // anche un proxy che risponde lento (WPAD) resta nel tempo massimo
-        _ = lookup.ContinueWith(_ => cts.Dispose(), TaskScheduler.Default);
+        var lookup = BeginRouteSearch(address, RelayLookupTimeout);
         try
         {
             return lookup.Wait(RelayLookupTimeout) ? lookup.Result : VpnRelayRoute.Unknown;
@@ -389,6 +434,51 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         {
             return VpnRelayRoute.Unknown;
         }
+    }
+
+    /// <summary>
+    /// Avvia la ricerca della rotta del relay in un thread a parte (anche un proxy che risponde lento, WPAD, non ferma chi
+    /// chiama), con il tempo massimo <paramref name="timeout"/> per la cancellazione.
+    /// </summary>
+    private Task<VpnRelayRoute> BeginRouteSearch(Uri address, TimeSpan timeout)
+    {
+        var cts = new CancellationTokenSource(timeout);
+        var find = relayRoute ?? ((uri, ct) => VpnRelayRoute.FindAsync(uri, System.Net.Http.HttpClient.DefaultProxy, null, ct));
+        var lookup = Task.Run(() => find(address, cts.Token));
+        _ = lookup.ContinueWith(_ => cts.Dispose(), TaskScheduler.Default);
+        return lookup;
+    }
+
+    /// <summary>La ricerca in sottofondo dell'uscita trattenuta, se ce n'è una in corso (prove: per aspettarla).</summary>
+    internal Task? PendingRouteSearch => _routeSearch;
+
+    /// <summary>
+    /// Uscita trattenuta perché col relay manca l'IPv4 da tenere fuori dal tunnel: ogni <see cref="ExitPause"/> rifà la
+    /// ricerca in sottofondo, senza spegnere il tunnel e senza fermare il ciclo. Se trova l'indirizzo spegne il tunnel per
+    /// riaccenderlo con l'uscita (e restituisce true); se no riprova più tardi.
+    /// </summary>
+    private bool CheckWithheldExit(DateTime t)
+    {
+        if (_routeSearch is null)
+        {
+            if (t >= _routeSearchNextUtc && _path == VpnPath.Relay && _relayAddress is { } address)
+            {
+                _routeSearch = BeginRouteSearch(address, RouteSearchTimeout);
+                _routeSearchGiveUpUtc = t + RouteSearchTimeout;
+                _routeSearchNextUtc = t + ExitPause;
+            }
+            return false;
+        }
+        if (!_routeSearch.IsCompleted && t < _routeSearchGiveUpUtc)
+            return false;
+        var route = _routeSearch.IsCompletedSuccessfully ? _routeSearch.Result : VpnRelayRoute.Unknown;
+        _routeSearch = null; // finita, fallita o abbandonata
+        if (route.OutsideTunnel is null || _relayAddress is null)
+            return false;
+        _routeFound = (_relayAddress, route);
+        log("Uscita da casa: trovato l'indirizzo da tenere fuori dal tunnel, riaccendo il tunnel con l'uscita.");
+        StopTunnel(t);
+        return true;
     }
 
     private void StopTunnel(DateTime t)

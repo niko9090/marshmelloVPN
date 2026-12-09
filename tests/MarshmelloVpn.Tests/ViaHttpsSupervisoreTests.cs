@@ -83,6 +83,7 @@ public sealed class ViaHttpsSupervisoreTests
         public readonly List<Adapter> Adapters = [];
         public DateTime Now = T0;
         public IReadOnlyList<IPAddress> Local;
+        public IReadOnlyList<IPAddress> Gateways = [];    // i gateway IPv4 del PC
         public ClientSettings Settings = new();
         public Func<string, bool> AnswersOn = _ => false;  // su quale strada il server risponde
         public HttpStatusCode? RelayMissing;               // il server (o un proxy) risponde 404/400/426 all'upgrade
@@ -102,8 +103,12 @@ public sealed class ViaHttpsSupervisoreTests
                     lock (Resolved)
                         Resolved.Add(uri.DnsSafeHost);
                     return RouteAsync?.Invoke(uri, ct) ?? Task.FromResult(Route(uri));
-                });
+                },
+                localGateways: () => Gateways);
         }
+
+        /// <summary>Aspetta (tempo vero) che la ricerca della rotta in sottofondo sia finita: il passo dopo ne vede il risultato.</summary>
+        public void WaitRouteSearch() => Assert.True(Sup.PendingRouteSearch?.Wait(5000) ?? true);
 
         /// <summary>Il ciclo del servizio per <paramref name="seconds"/> secondi, un passo ogni 2.</summary>
         public void Run(int seconds)
@@ -474,10 +479,14 @@ public sealed class ViaHttpsSupervisoreTests
         rig.Run(2);
         Assert.Equal([Bridge], rig.Hosts);
         Assert.DoesNotContain("0.0.0.0/1", rig.Adapters[0].Routes); // senza uscita: la connessione del relay non entra nel tunnel
-        Assert.Single(rig.Log, l => l.Contains("Uscita da casa sospesa"));
+        Assert.Single(rig.Log, l => l.Contains("Uscita da casa sospesa: col collegamento via HTTPS non trovo l'indirizzo del server da tenere fuori dal tunnel"));
+        Assert.Equal(VpnExitState.NonDisponibile, rig.Sup.ExitState(rig.Settings));
         rig.Run(3 * (int)ClientSupervisor.ExitPause.TotalSeconds);
-        Assert.Single(rig.Hosts);                  // il tunnel che funziona resta acceso: si riprova solo a un'accensione vera
+        Assert.Single(rig.Hosts);                  // il tunnel che funziona resta acceso: la ricerca si rifà in sottofondo
         Assert.Single(rig.Log, l => l.Contains("Uscita da casa sospesa"));
+        Assert.InRange(rig.Resolved.Count, 3, 4);  // all'accensione e poi ogni 5 minuti
+        Assert.Equal(VpnExitState.NonDisponibile, rig.Sup.ExitState(rig.Settings));
+        rig.WaitRouteSearch();
 
         rig.Route = _ => new VpnRelayRoute(RelayIp); // il nome ora si risolve; la rete cambia: accensione vera
         rig.Local = OtherNetwork;
@@ -485,6 +494,90 @@ public sealed class ViaHttpsSupervisoreTests
         Assert.Equal([Bridge, Bridge], rig.Hosts);
         Assert.Contains("0.0.0.0/1", rig.Adapters[^1].Routes);
         Assert.Contains("198.51.100.6/32", rig.Adapters[^1].Routes);
+    }
+
+    [Fact]
+    public void UscitaTrattenuta_IndirizzoTrovatoInSottofondo_SiRiaccendeConLUscita()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere)
+        {
+            Route = _ => VpnRelayRoute.Unknown,
+            Settings = new ClientSettings { SempreViaHttps = true, UscitaDaCasa = true },
+            AnswersOn = h => h == Bridge,
+        };
+        rig.Run(2);
+        rig.Route = _ => new VpnRelayRoute(RelayIp); // per esempio il DNS ora risponde
+        rig.Run((int)ClientSupervisor.ExitPause.TotalSeconds - 10);
+        Assert.Single(rig.Resolved);               // prima dei 5 minuti non si cerca
+        rig.Run(12);
+        rig.WaitRouteSearch();
+        rig.Run(4);                                // un passo vede il risultato e spegne, quello dopo riaccende
+        Assert.Equal([Bridge, Bridge], rig.Hosts);
+        Assert.Contains("0.0.0.0/1", rig.Adapters[^1].Routes);
+        Assert.Contains("198.51.100.6/32", rig.Adapters[^1].Routes);
+        Assert.Equal(2, rig.Resolved.Count);       // l'accensione usa l'indirizzo appena trovato, senza cercarlo di nuovo
+        Assert.Contains(rig.Log, l => l.Contains("Uscita da casa: trovato l'indirizzo"));
+        Assert.NotEqual(VpnExitState.NonDisponibile, rig.Sup.ExitState(rig.Settings));
+    }
+
+    [Fact]
+    public void UscitaTrattenuta_RicercaInSottofondoCheNonRisponde_NonBloccaIlCiclo_ENonSpegneIlTunnel()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere)
+        {
+            Route = _ => VpnRelayRoute.Unknown,
+            Settings = new ClientSettings { SempreViaHttps = true, UscitaDaCasa = true },
+            AnswersOn = h => h == Bridge,
+        };
+        rig.Run(2);
+        rig.RouteAsync = (_, _) => new TaskCompletionSource<VpnRelayRoute>().Task; // non risponde mai
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        rig.Run(4 * (int)ClientSupervisor.ExitPause.TotalSeconds);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(3), $"Il ciclo si è fermato: {clock.Elapsed}.");
+        Assert.Single(rig.Hosts);
+        Assert.True(rig.Resolved.Count >= 3);      // tentativi abbandonati e rifatti
+    }
+
+    [Fact]
+    public void LaReteCambiaDiNuovoPrimaDeiSeiSecondi_IlTempoRiparte()
+    {
+        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere) { AnswersOn = _ => true };
+        rig.Run(30);
+        rig.Local = OtherNetwork;
+        rig.Run(4);
+        rig.Local = [IPAddress.Parse("172.20.9.9")]; // cambia ancora: la nuova rete deve restare uguale per 6 s
+        rig.Run(6);                                // a 6 s dal primo cambio non si spegne (e non si riaccende al passo dopo)
+        Assert.Single(rig.Hosts);
+        rig.Run(4);                                // 6 s dopo l'ultimo cambio si spegne, al passo dopo si riaccende
+        Assert.Equal(2, rig.Hosts.Count);
+    }
+
+    [Fact]
+    public void IndirizziCheCambianoDiContinuo_AlPiuUnaRiaccensioneAlMinuto()
+    {
+        // DHCP instabile, hotspot, un altro VPN con gateway che si riconnette: senza freno il tunnel non arriverebbe mai all'handshake
+        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere) { AnswersOn = _ => true };
+        rig.Run(30);
+        for (int i = 1; i <= 30; i++)
+        {
+            rig.Local = [IPAddress.Parse($"10.0.{i}.8")]; // ogni 8 s un altro indirizzo, stabile 8 s
+            rig.Run(8);
+        }
+        var restarts = rig.Starts.Skip(1).ToList();
+        Assert.InRange(restarts.Count, 2, 5);      // 240 s: al più una al minuto
+        for (int i = 1; i < restarts.Count; i++)
+            Assert.True(restarts[i] - restarts[i - 1] >= ClientSupervisor.NetworkRestartMinInterval);
+    }
+
+    [Fact]
+    public void StessoIndirizzoMaUnAltroGateway_ContaComeCambioDiRete()
+    {
+        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere) { AnswersOn = _ => true, Gateways = [IPAddress.Parse("10.0.5.1")] };
+        rig.Run(30);
+        rig.Gateways = [IPAddress.Parse("10.0.5.254")]; // un'altra rete con lo stesso indirizzo per il PC
+        rig.Run(10);
+        Assert.Equal(2, rig.Hosts.Count);
+        Assert.Contains(rig.Log, l => l.Contains("rete è cambiata"));
     }
 
     [Fact]
