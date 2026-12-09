@@ -549,7 +549,10 @@ public sealed class ViaHttpsSupervisoreTests
         rig.Run(4 * (int)ClientSupervisor.ExitPause.TotalSeconds);
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(3), $"Il ciclo si è fermato: {clock.Elapsed}.");
         Assert.Single(rig.Hosts);
-        Assert.True(rig.Resolved.Count >= 3);      // tentativi abbandonati e rifatti
+        // Tentativi abbandonati e rifatti. Le ricerche partono con Task.Run: su una macchina lenta (GitHub Actions) le ultime
+        // possono non essere ancora partite quando il ciclo finto è già finito, quindi si aspetta (tempo vero) che partano.
+        Assert.True(SpinWait.SpinUntil(() => { lock (rig.Resolved) return rig.Resolved.Count >= 3; }, 5000),
+            $"Ricerche partite: {rig.Resolved.Count}.");
     }
 
     [Fact]
