@@ -465,7 +465,10 @@ public sealed class AccendiPcTests
     [Fact]
     public async Task Servizio_EIcona_SiParlanoDavvero_InUdp()
     {
-        int port = 52000 + Random.Shared.Next(2000);
+        // Porta libera scelta da Windows: una porta a caso (52000-54000) cadeva a volte nei tratti riservati da Hyper-V/WSL.
+        int port;
+        using (var probe = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+            port = ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
         using var agent = new PeerAgent(_ => { }, () => new PeerInfo { Name = "PROVA", Macs = ["AA-BB-CC-DD-EE-01"] }, _ => 3);
         agent.Listen(IPAddress.Loopback, port);
         Assert.Equal(IPAddress.Loopback, agent.BoundTo);
