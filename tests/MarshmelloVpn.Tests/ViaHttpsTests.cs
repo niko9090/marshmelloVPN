@@ -1,0 +1,196 @@
+using System.Net;
+using System.Text.Json;
+using MarshmelloVpn.Core;
+using RdpManagerVpn;
+
+namespace MarshmelloVpn.Tests;
+
+/// <summary>
+/// Collegamento di riserva via HTTPS (docs/superpowers/specs/2026-12-09-vpn-via-https-design.md nel repository di
+/// RdpManager): la chiave <c>Relay</c> del profilo, le tre regole per l'indirizzo, i tempi e l'ordine dei tentativi.
+/// </summary>
+public sealed class ViaHttpsIndirizzoTests
+{
+    private static string ConfConRelay(string relay) => VpnClientProfileTests.Conf($"Relay = {relay}\nAllowedIPs = 10.66.0.0/24\n");
+
+    [Fact]
+    public void Profilo_ChiaveRelay_SiLeggeSiControllaESiRiscrive()
+    {
+        var r = ClientProfile.Check(ConfConRelay("wss://relay.example.com:9443/v1/vpn/relay"));
+        Assert.True(r.Ok, r.ErrorText);
+        Assert.Equal("wss://relay.example.com:9443/v1/vpn/relay", r.Config!.Relay);
+        Assert.Contains("Relay = wss://relay.example.com:9443/v1/vpn/relay", r.Config.ToConf());
+        Assert.Equal("wss://relay.example.com:9443/v1/vpn/relay", WireGuardConfig.Parse(r.Config.ToConf()).Relay);
+
+        var senza = ClientProfile.Check(VpnClientProfileTests.Conf());
+        Assert.True(senza.Ok, senza.ErrorText);
+        Assert.Equal("", senza.Config!.Relay);
+        Assert.DoesNotContain("Relay", senza.Config.ToConf()); // i profili di oggi restano uguali
+    }
+
+    [Theory]
+    [InlineData("https://relay.example.com/v1/vpn/relay")]
+    [InlineData("relay.example.com:8443")]
+    [InlineData("wss://")]
+    public void Profilo_RelayNonValido_SiDiceCosaNonVa(string relay)
+    {
+        var r = ClientProfile.Check(ConfConRelay(relay));
+        Assert.False(r.Ok);
+        Assert.Contains("Relay", r.ErrorText);
+    }
+
+    [Fact]
+    public void Regola1_LaChiaveDelProfiloVinceSulResto()
+    {
+        var cfg = ClientProfile.Check(ConfConRelay("wss://altro.example.com:9443/relay")).Config!;
+        Assert.Equal(new Uri("wss://altro.example.com:9443/relay"), VpnRelay.AddressFor(cfg));
+    }
+
+    [Theory]
+    [InlineData("server.example.com:51820", "wss://server.example.com:8443/v1/vpn/relay")]
+    [InlineData("203.0.113.5:51820", "wss://203.0.113.5:8443/v1/vpn/relay")]
+    public void Regola3_DalNomeDellEndpointPubblico_SullaPorta8443(string endpoint, string expected)
+    {
+        var cfg = new WireGuardConfig { Endpoint = endpoint };
+        Assert.Equal(new Uri(expected), VpnRelay.AddressFor(cfg));
+        Assert.Equal(new Uri(expected), VpnRelay.FromEndpoint(endpoint));
+        Assert.Null(VpnRelay.FromEndpoint("senza-porta"));
+    }
+
+    [Theory]
+    [InlineData("https://server.example.com:8443/", "wss://server.example.com:8443/v1/vpn/relay")]
+    [InlineData("https://server.example.com:8443/api/", "wss://server.example.com:8443/v1/vpn/relay")]
+    [InlineData("https://sync.example.com/", "wss://sync.example.com/v1/vpn/relay")]
+    [InlineData("https://sync.example.com:443/qualcosa/v1", "wss://sync.example.com/v1/vpn/relay")]
+    [InlineData("http://192.168.1.117:8787/", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    [InlineData("non un indirizzo", null)]
+    public void Regola2_DallIndirizzoHttpsDelServer_PercorsoSostituito(string? serverUrl, string? expected)
+        => Assert.Equal(expected is null ? null : new Uri(expected), VpnRelay.FromServerUrl(serverUrl));
+
+    private static VpnGrant Grant() => VpnGrant.Parse(JsonDocument.Parse(JsonSerializer.Serialize(new
+    {
+        name = "Ufficio", address = "10.66.0.5/32", serverPublicKey = RdpmConfigFileTests.ServerKey, endpoint = "vpn.example.com:51820",
+        allowedIPs = "10.66.0.0/24", dns = "", persistentKeepalive = 25,
+    })).RootElement);
+
+    [Fact]
+    public void Provisioning_ScriveRelayDallIndirizzoHttpsDelServer_ConHttpLoLasciaVuoto()
+    {
+        var profile = new VpnProfile();
+        profile.GenerateKeys();
+        VpnProvisioning.Apply(profile, Grant(), "https://server.example.com:8443/");
+        Assert.Equal("wss://server.example.com:8443/v1/vpn/relay", profile.Relay);
+        Assert.Contains("Relay = wss://server.example.com:8443/v1/vpn/relay", profile.ToConfig().ToConf());
+
+        // server raggiunto in http (rete interna): niente chiave, il servizio usa la regola 3
+        VpnProvisioning.Apply(profile, Grant(), "http://10.66.0.1:8787/");
+        Assert.Equal("", profile.Relay);
+        Assert.DoesNotContain("Relay", profile.ToConfig().ToConf());
+    }
+
+    [Fact]
+    public void ProfiloSalvato_VecchioSenzaRelay_SiLeggeVuoto_ENuovoSiRilegge()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "mvpn-relay-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            File.WriteAllText(path, "{\"Address\":\"10.66.0.5/32\",\"Endpoint\":\"vpn.example.com:51820\"}");
+            Assert.Equal("", VpnProfile.Load(path).Relay);
+            new VpnProfile { Relay = "wss://server.example.com:8443/v1/vpn/relay" }.Save(path);
+            Assert.Equal("wss://server.example.com:8443/v1/vpn/relay", VpnProfile.Load(path).Relay);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task FileDiConfigurazione_ConUnAltroServer_TogliIlRelayDelServerDiPrima()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "mvpn-relay-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var profilePath = Path.Combine(dir, "vpn.json");
+            var old = new VpnProfile
+            {
+                Address = "10.66.0.5/32", Endpoint = "vecchio.example.com:51820", ServerPublicKey = WireGuardKeys.Generate().PublicKey,
+                Relay = "wss://vecchio.example.com:8443/v1/vpn/relay",
+            };
+            old.GenerateKeys();
+            old.Save(profilePath);
+            var file = Path.Combine(dir, "nuovo.rdpmconfig");
+            File.WriteAllText(file, RdpmConfigFileTests.Sample());
+            using var sync = new SyncService(Path.Combine(dir, "account.sync"), 1000);
+            await ConfigFileImporter.ImportAsync(RdpmConfigFile.Load(file), sync, null,
+                new ConfigImportOptions { ProfilePath = profilePath, DataFolder = Path.Combine(dir, "dati"), DeleteSource = false });
+            var now = VpnProfile.Load(profilePath);
+            Assert.Equal("vpn.example.com:51820", now.Endpoint);
+            Assert.Equal("", now.Relay);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Riconnessione_Dopo1_2_5_PoiSempre15Secondi()
+    {
+        Assert.Equal([1, 2, 5, 15, 15, 15], Enumerable.Range(1, 6).Select(n => (int)VpnRelay.ReconnectDelay(n).TotalSeconds));
+    }
+
+    [Theory]
+    [InlineData(404, true)]
+    [InlineData(400, true)]
+    [InlineData(426, true)]
+    [InlineData(503, false)] // VPN spenta sul server: un tentativo fallito come gli altri
+    [InlineData(429, false)] // troppe connessioni
+    [InlineData(null, false)] // errore di rete o TLS
+    public void ServerSenzaRelay_SiRiconosceDallaRisposta(int? status, bool missing)
+        => Assert.Equal(missing, VpnRelay.IsMissingOnServer((HttpStatusCode?)status));
+
+    [Fact]
+    public void Tempi_UdpVentiSecondi_RelayTrenta()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(20), VpnEndpointChoice.AttemptTimeout(VpnPath.Pubblico));
+        Assert.Equal(TimeSpan.FromSeconds(20), VpnEndpointChoice.AttemptTimeout(VpnPath.Lan));
+        Assert.Equal(TimeSpan.FromSeconds(30), VpnEndpointChoice.AttemptTimeout(VpnPath.Relay));
+        Assert.Equal("marshmellovpn-relay.1", VpnRelay.SubProtocol);
+    }
+
+    [Fact]
+    public void OrdineDeiTentativi()
+    {
+        // fuori dalla rete del server: pubblico → relay → LAN
+        Assert.Equal([VpnPath.Pubblico, VpnPath.Relay, VpnPath.Lan], VpnEndpointChoice.Order(onServerLan: false, hasLan: true, hasRelay: true, alwaysRelay: false));
+        // dentro: LAN → pubblico → relay
+        Assert.Equal([VpnPath.Lan, VpnPath.Pubblico, VpnPath.Relay], VpnEndpointChoice.Order(onServerLan: true, hasLan: true, hasRelay: true, alwaysRelay: false));
+        Assert.Equal([VpnPath.Pubblico, VpnPath.Relay], VpnEndpointChoice.Order(onServerLan: false, hasLan: false, hasRelay: true, alwaysRelay: false));
+        // senza relay: come prima
+        Assert.Equal([VpnPath.Pubblico, VpnPath.Lan], VpnEndpointChoice.Order(onServerLan: false, hasLan: true, hasRelay: false, alwaysRelay: false));
+        Assert.Equal([VpnPath.Lan, VpnPath.Pubblico], VpnEndpointChoice.Order(onServerLan: true, hasLan: true, hasRelay: false, alwaysRelay: false));
+        Assert.Equal([VpnPath.Pubblico], VpnEndpointChoice.Order(onServerLan: false, hasLan: false, hasRelay: false, alwaysRelay: false));
+        // «sempre via HTTPS»: solo il relay (se il server non ce l'ha, come prima)
+        Assert.Equal([VpnPath.Relay], VpnEndpointChoice.Order(onServerLan: true, hasLan: true, hasRelay: true, alwaysRelay: true));
+        Assert.Equal([VpnPath.Pubblico, VpnPath.Lan], VpnEndpointChoice.Order(onServerLan: false, hasLan: true, hasRelay: false, alwaysRelay: true));
+
+        var order = VpnEndpointChoice.Order(onServerLan: false, hasLan: true, hasRelay: true, alwaysRelay: false);
+        Assert.Equal(VpnPath.Relay, VpnEndpointChoice.Next(order, VpnPath.Pubblico));
+        Assert.Equal(VpnPath.Lan, VpnEndpointChoice.Next(order, VpnPath.Relay));
+        Assert.Equal(VpnPath.Pubblico, VpnEndpointChoice.Next(order, VpnPath.Lan)); // di nuovo dall'inizio
+    }
+
+    [Fact]
+    public void ConfigurazioneDelTunnel_ColRelayLEndpointEIlPonteLocale()
+    {
+        var cfg = ClientProfile.Check(VpnClientProfileTests.Conf("LanEndpoint = 192.168.1.117:51820\nAllowedIPs = 10.66.0.0/24\n")).Config!;
+        Assert.Equal("127.0.0.1:50123", VpnEndpointChoice.Apply(cfg, VpnPath.Relay, 50123).Endpoint);
+        Assert.Equal("192.168.1.117:51820", VpnEndpointChoice.Apply(cfg, VpnPath.Lan).Endpoint);
+        Assert.Equal("203.0.113.5:51820", VpnEndpointChoice.Apply(cfg, VpnPath.Pubblico).Endpoint);
+        Assert.True(VpnEndpointChoice.Apply(cfg, VpnPath.Relay, 50123).IsValid);
+    }
+}

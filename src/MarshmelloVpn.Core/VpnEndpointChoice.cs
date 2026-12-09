@@ -49,4 +49,65 @@ public static class VpnEndpointChoice
     /// <summary>La configurazione con l'endpoint scelto (se non c'è un endpoint LAN resta il pubblico).</summary>
     public static WireGuardConfig Apply(WireGuardConfig config, bool useLan)
         => useLan && config.LanEndpoint.Length > 0 ? config with { Endpoint = config.LanEndpoint } : config;
+
+    /// <summary>
+    /// La configurazione per il modo scelto: endpoint pubblico, endpoint LAN (se il profilo ce l'ha) o, col relay, il ponte
+    /// locale <c>127.0.0.1:&lt;porta&gt;</c> che porta i pacchetti nel WebSocket (<see cref="VpnRelayBridge"/>).
+    /// </summary>
+    public static WireGuardConfig Apply(WireGuardConfig config, VpnPath path, int relayPort = 0) => path switch
+    {
+        VpnPath.Lan => Apply(config, useLan: true),
+        VpnPath.Relay => config with { Endpoint = "127.0.0.1:" + relayPort.ToString(System.Globalization.CultureInfo.InvariantCulture) },
+        _ => config,
+    };
+
+    /// <summary>Quanto dura un tentativo senza handshake prima di passare al modo dopo: 20 s in UDP, 30 s col relay.</summary>
+    public static TimeSpan AttemptTimeout(VpnPath path) => path == VpnPath.Relay ? VpnRelay.AttemptTimeout : SwitchTimeout;
+
+    /// <summary>
+    /// L'ordine dei tentativi. PC fuori dalla rete del server: pubblico → relay → LAN (se il profilo ce l'ha); dentro: LAN →
+    /// pubblico → relay. Senza relay (server vecchio) l'ordine resta quello di prima. «Sempre via HTTPS»: solo il relay.
+    /// </summary>
+    public static IReadOnlyList<VpnPath> Order(bool onServerLan, bool hasLan, bool hasRelay, bool alwaysRelay)
+    {
+        if (alwaysRelay && hasRelay)
+            return [VpnPath.Relay];
+        var order = new List<VpnPath>();
+        if (hasLan && onServerLan)
+        {
+            order.Add(VpnPath.Lan);
+            order.Add(VpnPath.Pubblico);
+            if (hasRelay)
+                order.Add(VpnPath.Relay);
+        }
+        else
+        {
+            order.Add(VpnPath.Pubblico);
+            if (hasRelay)
+                order.Add(VpnPath.Relay);
+            if (hasLan)
+                order.Add(VpnPath.Lan);
+        }
+        return order;
+    }
+
+    /// <summary>Il modo dopo <paramref name="current"/>; dopo l'ultimo si ricomincia dall'inizio (anche se non è nell'elenco).</summary>
+    public static VpnPath Next(IReadOnlyList<VpnPath> order, VpnPath current)
+    {
+        for (int i = 0; i < order.Count; i++)
+            if (order[i] == current)
+                return order[(i + 1) % order.Count];
+        return order[0];
+    }
+}
+
+/// <summary>Come il tunnel raggiunge il server.</summary>
+public enum VpnPath
+{
+    /// <summary>WireGuard in UDP verso l'endpoint pubblico (il nome del server).</summary>
+    Pubblico,
+    /// <summary>WireGuard in UDP verso l'endpoint LAN del server (il PC sta nella sua rete).</summary>
+    Lan,
+    /// <summary>Gli stessi pacchetti dentro un WebSocket su HTTPS («via HTTPS»), per le reti che bloccano WireGuard.</summary>
+    Relay,
 }

@@ -44,13 +44,18 @@ public static class VpnProvisioning
     /// <summary>Vero se il profilo è completo e la connessione automatica è attiva: allora il programma accende la VPN da solo.</summary>
     public static bool ShouldAutoConnect(VpnProfile p) => p.AutoConnect && !NeedsProvisioning(p);
 
-    /// <summary>Riporta nel profilo i dati assegnati dal server (la chiave privata non si tocca).</summary>
-    public static void Apply(VpnProfile profile, VpnGrant grant)
+    /// <summary>
+    /// Riporta nel profilo i dati assegnati dal server (la chiave privata non si tocca). <paramref name="serverUrl"/> è
+    /// l'indirizzo del server che ha risposto: se è https il profilo prende anche l'indirizzo del collegamento via HTTPS
+    /// (regola 2, <see cref="VpnRelay.FromServerUrl"/>); altrimenti resta vuoto e il servizio lo ricava dall'endpoint.
+    /// </summary>
+    public static void Apply(VpnProfile profile, VpnGrant grant, string? serverUrl = null)
     {
         profile.Address = grant.Address;
         profile.Endpoint = grant.Endpoint;
         profile.LanEndpoint = grant.LanEndpoint;
         profile.LanEndpointAsked = true;
+        profile.Relay = VpnRelay.FromServerUrl(serverUrl)?.AbsoluteUri ?? "";
         profile.ServerPublicKey = grant.ServerPublicKey;
         profile.Dns = grant.Dns;
         profile.AllowedIPs = grant.AllowedIPs;
@@ -71,7 +76,7 @@ public static class VpnProvisioning
         {
             var grant = await sync.RequestVpnAsync(profile.PcName.Length > 0 ? profile.PcName : SafeName(Environment.MachineName), profile.PublicKey!, ct);            // Il server conosce il PC per nome: se risponde con altri dati (o un altro nome) la risposta vale più del profilo,
             // che sarebbe comunque senza handshake. Apply salva anche il nome concesso.
-            Apply(profile, grant);
+            Apply(profile, grant, sync.State.ServerUrl);
             profile.Save(profilePath);
         }
         catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or FormatException or IOException)
@@ -101,7 +106,7 @@ public static class VpnProvisioning
         profile.Save(profilePath);
 
         var grant = await sync.RequestVpnAsync(profile.PcName, profile.PublicKey!, ct);
-        Apply(profile, grant);
+        Apply(profile, grant, sync.State.ServerUrl);
         profile.Save(profilePath);
         return profile;
     }

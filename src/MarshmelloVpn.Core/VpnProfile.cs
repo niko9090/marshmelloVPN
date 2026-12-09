@@ -15,6 +15,11 @@ public sealed class VpnProfile
     public string LanEndpoint { get; set; } = "";
     /// <summary>Segno: si è già chiesto al server l'endpoint LAN (profili nati prima che esistesse), per non richiederlo a ogni avvio.</summary>
     public bool LanEndpointAsked { get; set; }
+    /// <summary>
+    /// Indirizzo del collegamento di riserva via HTTPS (<c>wss://…</c>), ricavato dall'indirizzo https del server
+    /// dell'account quando il server dà il profilo; vuoto nei vpn.json vecchi (il servizio lo ricava dall'endpoint).
+    /// </summary>
+    public string Relay { get; set; } = "";
     public string ServerPublicKey { get; set; } = "";
     public string Dns { get; set; } = "";
     public string AllowedIPs { get; set; } = VpnDefaults.Network;
@@ -58,6 +63,7 @@ public sealed class VpnProfile
             PeerPublicKey = ServerPublicKey,
             Endpoint = Endpoint,
             LanEndpoint = LanEndpoint,
+            Relay = Relay,
             AllowedIPs = AllowedIPs.Length > 0 ? AllowedIPs : VpnDefaults.Network,
             PersistentKeepalive = PersistentKeepalive,
         };

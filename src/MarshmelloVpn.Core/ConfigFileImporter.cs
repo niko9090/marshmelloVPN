@@ -205,6 +205,8 @@ public static class ConfigFileImporter
         bool serverChanged = profile.ServerPublicKey.Length > 0
                              && (profile.ServerPublicKey != vpn.ServerPublicKey || profile.Endpoint != vpn.Endpoint);
         profile.Endpoint = vpn.Endpoint;
+        if (serverChanged)
+            profile.Relay = ""; // era quello del server di prima: lo riscrive la registrazione (o il servizio lo ricava dall'endpoint)
         profile.ServerPublicKey = vpn.ServerPublicKey;
         profile.AllowedIPs = vpn.EffectiveAllowedIPs;
         profile.Dns = vpn.Dns;
