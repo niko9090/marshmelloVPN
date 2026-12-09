@@ -51,6 +51,10 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
     private volatile ClientWebSocket? _webSocket; // aperto, o null
     private volatile IPEndPoint? _wireGuard;      // da dove WireGuard ha scritto l'ultima volta
     private volatile int _missingStatus; // 0 = nessuna risposta «senza relay»
+    private HeldInitiation? _heldInitiation; // l'ultimo inizio di handshake scartato col WebSocket chiuso
+
+    /// <summary>Un inizio di handshake di WireGuard (tipo 1) scartato col WebSocket chiuso, con l'ora (<see cref="Stopwatch"/>).</summary>
+    private sealed record HeldInitiation(byte[] Data, long At);
 
     public HttpStatusCode? RelayMissingStatus => _missingStatus == 0 ? null : (HttpStatusCode)_missingStatus;
 
@@ -218,8 +222,13 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
             if (!VpnRelay.LooksLikeWireGuard(buffer.AsSpan(0, received.ReceivedBytes)))
                 continue;
             _wireGuard = (IPEndPoint)received.RemoteEndPoint;
-            if (received.ReceivedBytes > VpnRelay.MaxMessage || _webSocket is not { } ws)
+            if (received.ReceivedBytes > VpnRelay.MaxMessage)
                 continue;
+            if (_webSocket is not { } ws)
+            {
+                Hold(buffer, received.ReceivedBytes); // WebSocket non ancora aperto (o in riapertura): si scarta
+                continue;
+            }
             try
             {
                 await ws.SendAsync(buffer.AsMemory(0, received.ReceivedBytes), WebSocketMessageType.Binary, true, ct);
@@ -231,6 +240,7 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
             catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or InvalidOperationException or IOException)
             {
                 // il WebSocket è caduto: se ne accorge il ciclo che lo riceve e lo riapre; il datagramma si perde
+                Hold(buffer, received.ReceivedBytes);
             }
         }
     }
@@ -306,6 +316,7 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
                 announce = false;
             }
             everOpen = true;
+            await SendHeldInitiationAsync(ws, ct);
             _webSocket = ws;
             long opened = Stopwatch.GetTimestamp();
             bool gotMessage = false;
@@ -380,6 +391,36 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
             {
                 // WireGuard non c'è (adattatore appena spento): il datagramma si perde
             }
+        }
+    }
+
+    /// <summary>
+    /// Tiene da parte un datagramma scartato se è l'inizio di un handshake (tipo 1): WireGuard-NT lo manda appena acceso,
+    /// prima che il WebSocket sia aperto, e senza di lui si aspetterebbero i 5 s della sua ritrasmissione.
+    /// </summary>
+    private void Hold(byte[] buffer, int length)
+    {
+        if (buffer[0] == 1)
+            Volatile.Write(ref _heldInitiation, new HeldInitiation(buffer.AsSpan(0, length).ToArray(), Stopwatch.GetTimestamp()));
+    }
+
+    /// <summary>
+    /// Appena il WebSocket si apre (e prima che il ciclo UDP lo usi: due invii insieme non sono permessi) manda l'inizio di
+    /// handshake tenuto da parte, se ha meno di <see cref="VpnRelay.HeldInitiationMaxAge"/>; più vecchio, WireGuard ne ha già
+    /// mandato un altro.
+    /// </summary>
+    private async Task SendHeldInitiationAsync(ClientWebSocket ws, CancellationToken ct)
+    {
+        if (Interlocked.Exchange(ref _heldInitiation, null) is not { } held
+            || Stopwatch.GetElapsedTime(held.At) >= VpnRelay.HeldInitiationMaxAge)
+            return;
+        try
+        {
+            await ws.SendAsync(held.Data, WebSocketMessageType.Binary, true, ct);
+        }
+        catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or InvalidOperationException or IOException)
+        {
+            // il WebSocket è già caduto: se ne accorge il ciclo che lo riceve
         }
     }
 

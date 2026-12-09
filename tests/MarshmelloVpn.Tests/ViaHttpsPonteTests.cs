@@ -261,6 +261,41 @@ public sealed class ViaHttpsPonteTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Ponte_PrimoHandshakeArrivatoPrimaDelWebSocket_SiMandaAppenaSiApre()
+    {
+        // WireGuard-NT manda l'inizio dell'handshake appena acceso, prima che il WebSocket sia aperto: senza tenerlo da parte
+        // si aspetterebbero i 5 s della ritrasmissione
+        var relay = await StartRelay(status: 503); // il primo tentativo non si apre
+        using var bridge = NewBridge();
+        var local = bridge.Start(Address(relay), IPAddress.Loopback);
+        await _clientWg.SendAsync(Wg("dati-scartati"), local); // tipo 4: si scarta e basta
+        var init = Wg("inizio-handshake");
+        init[0] = 1;
+        await _clientWg.SendAsync(init, local);
+        await Until(() => relay.Connections >= 1);
+        relay.StatusInstead = null;               // il secondo tentativo (dopo 1 s) si apre
+        var atServer = await Receive(_serverWg);
+        Assert.Equal(1, atServer.Buffer[0]);
+        Assert.Equal("inizio-handshake", Text(atServer.Buffer));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await Receive(_serverWg, 500)); // nient'altro
+    }
+
+    [Fact]
+    public async Task Ponte_HandshakeTenutoDaParte_SePiuVecchioDiCinqueSecondiNonSiManda()
+    {
+        var relay = await StartRelay(status: 503);
+        using var bridge = NewBridge();
+        var local = bridge.Start(Address(relay), IPAddress.Loopback);
+        var init = Wg("vecchio");
+        init[0] = 1;
+        await _clientWg.SendAsync(init, local);
+        await Task.Delay(5300);                   // tentativi a 0, 1 e 3 s falliti; il prossimo a 8 s
+        relay.StatusInstead = null;
+        await Until(() => bridge.Connected, 10_000);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await Receive(_serverWg, 700)); // WireGuard ne avrà già mandato un altro
+    }
+
+    [Fact]
     public async Task Ponte_IndirizzoNonValido_NonApreNiente_EIlPonteRestaUtilizzabile()
     {
         var relay = await StartRelay();

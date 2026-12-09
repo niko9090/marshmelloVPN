@@ -28,6 +28,12 @@ public static class VpnRelay
         [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15)];
 
     /// <summary>
+    /// L'inizio di un handshake scartato col WebSocket chiuso si manda all'apertura solo se è più giovane di così: è il
+    /// REKEY_TIMEOUT di WireGuard, dopo il quale WireGuard ne ha già mandato un altro.
+    /// </summary>
+    public static readonly TimeSpan HeldInitiationMaxAge = TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// Una connessione WebSocket è «utile» se il server ha portato almeno un datagramma o se è rimasta aperta almeno così:
     /// solo allora, dopo la caduta, il ritardo prima di riaprirla torna a 1 s.
     /// </summary>
