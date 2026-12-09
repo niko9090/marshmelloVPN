@@ -15,45 +15,46 @@ public static class VpnEndpointChoice
     /// <summary>
     /// Indirizzi delle schede attive che escono davvero in rete (hanno un gateway IPv4): il Wi-Fi o il cavo. Le schede
     /// virtuali (Hyper-V, VirtualBox, WSL), gli altri tunnel e quello della VPN stessa non hanno gateway e non contano:
-    /// con il Wi-Fi giù l'elenco è vuoto. Vuoto anche se il sistema non risponde.
+    /// con il Wi-Fi giù l'elenco è vuoto. Una scheda che non si lascia leggere (sparita a metà) si salta; se non si legge
+    /// l'elenco delle schede l'eccezione arriva a chi chiama, che tiene l'ultima rete letta (un errore non è un cambio di rete).
     /// </summary>
     public static IReadOnlyList<IPAddress> LocalAddresses()
-    {
-        try
-        {
-            return System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up
-                            && n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
-                .Select(n => n.GetIPProperties())
-                .Where(p => p.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
-                .SelectMany(p => p.UnicastAddresses.Select(u => u.Address))
-                .ToList();
-        }
-        catch (System.Net.NetworkInformation.NetworkInformationException)
-        {
-            return [];
-        }
-    }
+        => ActiveInterfaces()
+            .Where(p => p.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
+            .SelectMany(p => p.UnicastAddresses.Select(u => u.Address))
+            .ToList();
 
     /// <summary>
     /// I gateway IPv4 delle schede di rete attive (senza 0.0.0.0): con gli indirizzi di <see cref="LocalAddresses"/> dicono
-    /// su che rete è il PC (una rete diversa può dare lo stesso indirizzo). Vuoto se il sistema non risponde.
+    /// su che rete è il PC. Errori come in <see cref="LocalAddresses"/>.
     /// </summary>
     public static IReadOnlyList<IPAddress> LocalGateways()
+        => ActiveInterfaces()
+            .SelectMany(p => p.GatewayAddresses.Select(g => g.Address))
+            .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any))
+            .ToList();
+
+    /// <summary>Le proprietà IP delle schede attive (senza loopback), lette subito; quelle che non si lasciano leggere si saltano.</summary>
+    private static List<System.Net.NetworkInformation.IPInterfaceProperties> ActiveInterfaces()
     {
-        try
+        var list = new List<System.Net.NetworkInformation.IPInterfaceProperties>();
+        foreach (var n in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
         {
-            return System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up
-                            && n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
-                .SelectMany(n => n.GetIPProperties().GatewayAddresses.Select(g => g.Address))
-                .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any))
-                .ToList();
+            try
+            {
+                if (n.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up
+                    || n.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                    continue;
+                var p = n.GetIPProperties();
+                _ = p.GatewayAddresses.Count; // letti qui: un errore su questa scheda non deve far perdere le altre
+                _ = p.UnicastAddresses.Count;
+                list.Add(p);
+            }
+            catch (Exception)
+            {
+            }
         }
-        catch (System.Net.NetworkInformation.NetworkInformationException)
-        {
-            return [];
-        }
+        return list;
     }
 
     /// <summary>Vero se uno degli indirizzi locali sta nella stessa /24 dell'IP del server (endpoint LAN come IP:porta).</summary>

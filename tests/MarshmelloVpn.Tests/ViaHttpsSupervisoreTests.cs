@@ -84,6 +84,7 @@ public sealed class ViaHttpsSupervisoreTests
         public DateTime Now = T0;
         public IReadOnlyList<IPAddress> Local;
         public IReadOnlyList<IPAddress> Gateways = [];    // i gateway IPv4 del PC
+        public bool NetworkBroken;                        // la lettura di indirizzi e gateway si rompe
         public ClientSettings Settings = new();
         public Func<string, bool> AnswersOn = _ => false;  // su quale strada il server risponde
         public HttpStatusCode? RelayMissing;               // il server (o un proxy) risponde 404/400/426 all'upgrade
@@ -95,7 +96,8 @@ public sealed class ViaHttpsSupervisoreTests
         {
             Local = local;
             var runner = new VpnTunnelRunner(new Driver(this), h => { Hosts.Add(h); Starts.Add(Now); return IPAddress.Loopback; });
-            Sup = new ClientSupervisor(runner, () => ClientProfile.Check(conf), () => Settings, () => Now, Log.Add, () => Local,
+            Sup = new ClientSupervisor(runner, () => ClientProfile.Check(conf), () => Settings, () => Now, Log.Add,
+                () => NetworkBroken ? throw new InvalidOperationException("guasto di prova") : Local,
                 internetCheck: _ => Task.FromResult(true),
                 relayBridge: withRelay ? () => { var b = new FakeBridge(40000 + Bridges.Count, RelayMissing); Bridges.Add(b); return b; } : null,
                 relayRoute: (uri, ct) =>
@@ -104,7 +106,7 @@ public sealed class ViaHttpsSupervisoreTests
                         Resolved.Add(uri.DnsSafeHost);
                     return RouteAsync?.Invoke(uri, ct) ?? Task.FromResult(Route(uri));
                 },
-                localGateways: () => Gateways);
+                localGateways: () => NetworkBroken ? throw new InvalidOperationException("guasto di prova") : Gateways);
         }
 
         /// <summary>Aspetta (tempo vero) che la ricerca della rotta in sottofondo sia finita: il passo dopo ne vede il risultato.</summary>
@@ -219,6 +221,18 @@ public sealed class ViaHttpsSupervisoreTests
     }
 
     [Fact]
+    public void ServerSenzaRelay_UnaSchedaInPiu_NonSiRiprova()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { RelayMissing = HttpStatusCode.NotFound };
+        rig.Run(60);
+        Assert.Single(rig.Bridges);
+        rig.Local = [Elsewhere[0], OtherNetwork[0]]; // un Wi-Fi accanto al cavo: la rete è la stessa
+        rig.Run(300);
+        Assert.Single(rig.Bridges);
+        Assert.DoesNotContain(rig.Log, l => l.Contains("Riprovo anche il collegamento via HTTPS"));
+    }
+
+    [Fact]
     public void ServerSenzaRelay_DopoUnOra_SiRiprova()
     {
         var rig = new Rig(ConfWithLan(), Elsewhere) { RelayMissing = HttpStatusCode.BadRequest };
@@ -226,8 +240,8 @@ public sealed class ViaHttpsSupervisoreTests
         rig.RelayMissing = null;                   // per esempio il server è stato aggiornato
         rig.Run(3000);
         Assert.Single(rig.Bridges);                // prima dell'ora no
-        rig.Run(400);
-        Assert.Equal(2, rig.Bridges.Count);
+        rig.Run(900);                              // dopo l'ora il relay torna nel giro (con la pausa di 2 minuti dopo ogni giro a vuoto)
+        Assert.True(rig.Bridges.Count >= 2);
         Assert.Contains(rig.Log, l => l.Contains("Riprovo anche il collegamento via HTTPS") && l.Contains("un'ora"));
     }
 
@@ -570,14 +584,68 @@ public sealed class ViaHttpsSupervisoreTests
     }
 
     [Fact]
-    public void StessoIndirizzoMaUnAltroGateway_ContaComeCambioDiRete()
+    public void IndirizzoOGatewayInComune_NonContaComeCambioDiRete_NienteInComuneSi()
     {
         var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere) { AnswersOn = _ => true, Gateways = [IPAddress.Parse("10.0.5.1")] };
         rig.Run(30);
-        rig.Gateways = [IPAddress.Parse("10.0.5.254")]; // un'altra rete con lo stesso indirizzo per il PC
+        rig.Gateways = [IPAddress.Parse("10.0.5.254")]; // lo stesso indirizzo per il PC, un altro gateway
+        rig.Run(20);
+        rig.Local = [IPAddress.Parse("10.0.5.77")];     // un indirizzo nuovo dallo stesso router
+        rig.Gateways = [IPAddress.Parse("10.0.5.1")];
+        rig.Run(20);
+        Assert.Single(rig.Hosts);
+        rig.Local = OtherNetwork;                       // niente in comune con la rete dell'accensione
+        rig.Gateways = [IPAddress.Parse("172.16.4.1")];
         rig.Run(10);
         Assert.Equal(2, rig.Hosts.Count);
-        Assert.Contains(rig.Log, l => l.Contains("rete è cambiata"));
+        Assert.Single(rig.Log, l => l.Contains("rete è cambiata"));
+    }
+
+    [Fact]
+    public void UnaSchedaInPiuOInMeno_NonRiaccende()
+    {
+        // cavo e Wi-Fi insieme col Wi-Fi che va e viene, dock, hotspot USB: resta qualcosa in comune con la rete
+        // dell'accensione e WireGuard cambia strada da solo
+        IPAddress cable = IPAddress.Parse("10.0.5.8"), cableGw = IPAddress.Parse("10.0.5.1");
+        IPAddress wifi = IPAddress.Parse("172.16.4.20"), wifiGw = IPAddress.Parse("172.16.4.1");
+        var rig = new Rig(ConfWithLan(), [cable]) { AnswersOn = _ => true, Gateways = [cableGw] };
+        rig.Run(30);
+        for (int i = 0; i < 10; i++)
+        {
+            rig.Local = [cable, wifi];
+            rig.Gateways = [cableGw, wifiGw];
+            rig.Run(30);
+            rig.Local = [cable];
+            rig.Gateways = [cableGw];
+            rig.Run(30);
+        }
+        Assert.Equal([Public], rig.Hosts);
+        Assert.DoesNotContain(rig.Log, l => l.Contains("rete è cambiata"));
+    }
+
+    [Fact]
+    public void SchedaInPiuNellaReteDelServer_RiaccendeConLEndpointLan()
+    {
+        // qualcosa in comune resta (il cavo), ma il PC ora è anche nella rete del server: come la 2.3.0, endpoint LAN
+        var rig = new Rig(ConfWithLan(), Elsewhere) { AnswersOn = _ => true };
+        rig.Run(30);
+        rig.Local = [Elsewhere[0], OnLan[0]];
+        rig.Run(10);
+        Assert.Equal([Public, Lan], rig.Hosts);
+        Assert.Single(rig.Log, l => l.Contains("rete è cambiata (dentro la rete del server)"));
+    }
+
+    [Fact]
+    public void LetturaDelleSchedeCheSiRompe_NonContaComeCambioDiRete()
+    {
+        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere) { AnswersOn = _ => true, Gateways = [IPAddress.Parse("10.0.5.1")] };
+        rig.Run(30);
+        rig.NetworkBroken = true;                  // il sistema non risponde: vale l'ultima rete letta
+        rig.Run(30);
+        rig.NetworkBroken = false;
+        rig.Run(30);
+        Assert.Single(rig.Hosts);
+        Assert.DoesNotContain(rig.Log, l => l.Contains("rete è cambiata"));
     }
 
     [Fact]
@@ -642,6 +710,118 @@ public sealed class ViaHttpsSupervisoreTests
         rig.Run(4);
         Assert.Equal([Public, Bridge, Bridge], rig.Hosts);
         Assert.DoesNotContain("128.0.0.0/1", rig.Adapters[^1].Routes);
+    }
+
+    [Fact]
+    public void UscitaDaCasa_ServerIrraggiungibile_ColGiroDeiModi_SiSospendeDopoQuarantacinqueSecondi()
+    {
+        // col relay nel giro ogni tentativo dura al più 30 s: i 45 s si contano dall'accensione dell'uscita, non da ogni
+        // tentativo, se no il PC resterebbe senza Internet per sempre
+        var rig = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { UscitaDaCasa = true } };
+        rig.Run(70);
+        Assert.Single(rig.Log, l => l.Contains("Uscita da casa: il server non risponde"));
+        Assert.Contains("0.0.0.0/1", rig.Adapters[0].Routes);
+        int free = rig.Adapters.FindIndex(a => !a.Routes.Contains("0.0.0.0/1"));
+        Assert.True(free > 0, "L'uscita non si è sospesa.");
+        Assert.InRange(rig.Starts[free] - T0, ClientSupervisor.ExitHandshakeTimeout, ClientSupervisor.ExitHandshakeTimeout + TimeSpan.FromSeconds(6));
+        Assert.All(rig.Adapters.Skip(free), a => Assert.DoesNotContain("0.0.0.0/1", a.Routes));
+        Assert.Equal(VpnExitState.InVerifica, rig.Sup.ExitState(rig.Settings));
+    }
+
+    [Fact]
+    public void UscitaDaCasa_DopoUnHandshake_IQuarantacinqueSecondiRipartonoDallaRiaccensione()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { UscitaDaCasa = true }, AnswersOn = h => h == Bridge };
+        rig.Run(60);
+        Assert.Equal([Public, Bridge], rig.Hosts);
+        Assert.Equal(VpnExitState.Attiva, rig.Sup.ExitState(rig.Settings));
+        rig.AnswersOn = _ => false;                // il server si spegne: dopo 5 minuti senza handshake si riaccende
+        rig.Run((int)ServicePolicy.HandshakeTimeout.TotalSeconds + 10);
+        Assert.Equal(3, rig.Hosts.Count);
+        Assert.Contains("0.0.0.0/1", rig.Adapters[2].Routes); // con l'uscita: non si sospende subito
+        rig.Run(60);
+        int free = rig.Adapters.FindIndex(a => !a.Routes.Contains("0.0.0.0/1"));
+        Assert.True(free > 2, "L'uscita non si è sospesa.");
+        Assert.InRange(rig.Starts[free] - rig.Starts[2], ClientSupervisor.ExitHandshakeTimeout, ClientSupervisor.ExitHandshakeTimeout + TimeSpan.FromSeconds(6));
+    }
+
+    [Fact]
+    public void RelayDiventatoConosciuto_DopoQuindiciMinutiUnaSolaRiprovaDallUdp()
+    {
+        // il server è tornato proprio durante il tentativo relay: il relay è «conosciuto» per caso
+        var rig = new Rig(ConfWithLan(), Elsewhere) { AnswersOn = h => h == Bridge };
+        rig.Run(40);
+        Assert.Equal([Public, Bridge], rig.Hosts);
+        rig.Run(14 * 60);
+        Assert.Equal(2, rig.Hosts.Count);          // prima dei 15 minuti si resta sul relay
+        rig.Run(2 * 60);
+        Assert.Equal([Public, Bridge, Public, Bridge], rig.Hosts); // la riprova: l'UDP ancora non risponde, di nuovo il relay
+        Assert.InRange(rig.Starts[2] - rig.Starts[1], ClientSupervisor.RelayUdpRetryAfter, ClientSupervisor.RelayUdpRetryAfter + TimeSpan.FromSeconds(6));
+        Assert.Single(rig.Log, l => l.Contains("riprovo una volta WireGuard in UDP"));
+        rig.Run(60 * 60);
+        Assert.Equal(4, rig.Hosts.Count);          // una sola riprova
+        rig.Local = OtherNetwork;                  // al prossimo cambio di rete torna possibile
+        rig.Run(60);
+        Assert.Equal([Public, Bridge, Public, Bridge, Public, Bridge], rig.Hosts);
+        rig.Run(16 * 60);
+        Assert.Equal(8, rig.Hosts.Count);
+        Assert.Equal(2, rig.Log.Count(l => l.Contains("riprovo una volta WireGuard in UDP")));
+    }
+
+    [Fact]
+    public void RelayConosciutoPerCaso_LaRiprovaTrovaLUdp_ESiResta()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { AnswersOn = h => h == Bridge };
+        rig.Run(40);
+        rig.AnswersOn = _ => true;                 // il server risponde di nuovo anche in UDP
+        rig.Run(16 * 60);
+        Assert.Equal([Public, Bridge, Public], rig.Hosts);
+        Assert.False(rig.Sup.LastStatus!.ViaHttps);
+        Assert.True(rig.Bridges[0].Disposed);
+        rig.Run(60 * 60);
+        Assert.Equal(3, rig.Hosts.Count);
+    }
+
+    [Fact]
+    public void SempreViaHttps_NessunaRiprovaDallUdp()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { SempreViaHttps = true }, AnswersOn = h => h == Bridge };
+        rig.Run(60 * 60);
+        Assert.Equal([Bridge], rig.Hosts);
+        Assert.DoesNotContain(rig.Log, l => l.Contains("riprovo una volta WireGuard in UDP"));
+    }
+
+    [Fact]
+    public void ServerIrraggiungibile_DopoUnGiroCompletoAspettaDueMinutiPrimaDelGiroDopo()
+    {
+        // server spento o Internet assente: senza pausa l'adattatore si ricreerebbe ogni 20-30 s per sempre
+        var rig = new Rig(ConfWithLan(), Elsewhere);
+        rig.Run(15 * 60);
+        Assert.Equal([Public, Bridge, Lan, Public, Bridge, Lan, Public], rig.Hosts.Take(7));
+        Assert.InRange(rig.Lasted(2), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(26)); // il primo giro è quello di sempre
+        var pause = VpnEndpointChoice.SwitchTimeout + ClientSupervisor.FullCyclePause;
+        Assert.InRange(rig.Lasted(3), pause, pause + TimeSpan.FromSeconds(6)); // poi il primo modo resta 2 minuti in più
+        Assert.InRange(rig.Lasted(4), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(36));
+        Assert.InRange(rig.Lasted(6), pause, pause + TimeSpan.FromSeconds(6));
+        Assert.InRange(rig.Hosts.Count, 13, 17);   // senza pausa sarebbero più di 30
+        Assert.InRange(rig.Log.Count(l => l.Contains("aspetto 2 minuti")), 3, 6);
+    }
+
+    [Fact]
+    public void ServerCheTornaDuranteLaPausa_SiCollegaSubito()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere);
+        rig.Run(100);                              // un giro completo, poi il primo modo in pausa
+        Assert.Equal([Public, Bridge, Lan, Public], rig.Hosts);
+        rig.AnswersOn = h => h == Public;
+        rig.Run(4);
+        rig.Run(10 * 60);
+        Assert.Equal(4, rig.Hosts.Count);          // conosciuto: si resta lì
+        Assert.False(rig.Sup.LastStatus!.ViaHttps);
+        rig.AnswersOn = _ => false;                // più avanti il server si spegne di nuovo: il primo giro è di nuovo veloce
+        rig.Run((int)ServicePolicy.HandshakeTimeout.TotalSeconds + 80);
+        Assert.Equal([Public, Bridge, Lan, Public, Public, Bridge, Lan], rig.Hosts.Take(7));
+        Assert.InRange(rig.Lasted(4), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(26));
     }
 }
 

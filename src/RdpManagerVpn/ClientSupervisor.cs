@@ -39,7 +39,8 @@ public static class ServicePolicy
 /// Il ciclo del servizio, un passo alla volta (<see cref="Tick"/> ogni due secondi): accende il tunnel, ne rilegge lo stato
 /// e, se «Riconnetti da solo» è attivo, lo ricrea quando cade o quando l'accensione fallisce (rete non ancora pronta all'avvio).
 /// Senza handshake prova un modo dopo l'altro (<see cref="VpnEndpointChoice.Order"/>): endpoint pubblico, endpoint LAN e,
-/// con <paramref name="relayBridge"/>, il collegamento di riserva via HTTPS per le reti che bloccano WireGuard.
+/// con <paramref name="relayBridge"/>, il collegamento di riserva via HTTPS per le reti che bloccano WireGuard. Dopo un giro
+/// completo a vuoto il tentativo dopo dura 2 minuti in più (<see cref="FullCyclePause"/>).
 /// </summary>
 /// <param name="relayBridge">Crea il ponte del collegamento via HTTPS (null = senza: l'ordine resta quello di prima).</param>
 /// <param name="relayRoute">
@@ -66,8 +67,8 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     public static readonly TimeSpan ExitHandshakeTimeout = TimeSpan.FromSeconds(45);
     public static readonly TimeSpan ExitPause = TimeSpan.FromMinutes(5);
     /// <summary>
-    /// Gli indirizzi IPv4 del PC sono diversi da quelli dell'accensione da almeno questo tempo: si riaccende dal primo modo,
-    /// in qualunque modo si sia, senza aspettare i 5 minuti senza handshake. Un Wi-Fi che cade e torna in pochi secondi con
+    /// Il PC è su un'altra rete (vedi <see cref="NetworkChanged"/>) da almeno questo tempo: si riaccende dal primo modo, in
+    /// qualunque modo si sia, senza aspettare i 5 minuti senza handshake. Un Wi-Fi che cade e torna in pochi secondi con
     /// gli stessi indirizzi non riaccende niente.
     /// </summary>
     public static readonly TimeSpan NetworkChangeDelay = TimeSpan.FromSeconds(6);
@@ -81,6 +82,15 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     /// <summary>Con l'uscita trattenuta la ricerca si rifà in sottofondo ogni <see cref="ExitPause"/>; oltre questo tempo si abbandona.</summary>
     public static readonly TimeSpan RouteSearchTimeout = TimeSpan.FromSeconds(15);
 
+    /// <summary>
+    /// Il relay è diventato «conosciuto» senza «sempre via HTTPS» (magari per caso: il server è tornato proprio durante il
+    /// tentativo relay): dopo questo tempo si riprova una volta dall'UDP.
+    /// </summary>
+    public static readonly TimeSpan RelayUdpRetryAfter = TimeSpan.FromMinutes(15);
+
+    /// <summary>Dopo un giro completo dei modi senza nessun handshake il primo tentativo del giro dopo dura questo tempo in più.</summary>
+    public static readonly TimeSpan FullCyclePause = TimeSpan.FromMinutes(2);
+
     private readonly Func<CancellationToken, Task<bool>> _internetCheck = internetCheck
         ?? (ct => VpnExit.InternetRespondsAsync(TimeSpan.FromSeconds(4), ct));
     private DateTime _startedUtc;
@@ -91,24 +101,32 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private int _exitProbeFailures;
     private DateTime _exitProbeNextUtc;
     private DateTime _exitPausedUntilUtc = DateTime.MinValue; // nessuna risposta del server con l'uscita: pausa prima di riprovare
+    // la prima accensione con l'uscita dopo l'ultimo handshake: i 45 s si contano da qui, non dall'inizio di ogni tentativo
+    // (il giro dei modi riaccende ogni 20-30 s e l'uscita non si sospenderebbe mai)
+    private DateTime? _exitSinceUtc;
     private bool _exitWithheld;    // col relay non si è trovato l'IPv4 da tenere fuori: uscita trattenuta, si cerca in sottofondo
     private Task<VpnRelayRoute>? _routeSearch;   // la ricerca in sottofondo in corso (uscita trattenuta)
     private DateTime _routeSearchNextUtc, _routeSearchGiveUpUtc;
     private (Uri Address, VpnRelayRoute Route)? _routeFound; // trovata in sottofondo: la usa la prossima accensione
     private VpnPath? _path;        // modo in uso (null = da scegliere dall'inizio): ricordato finché il servizio gira
     private bool _pathKnown;       // il modo in uso ha già dato un handshake («conosciuto»: si resta lì)
+    private int _failedAttempts;   // tentativi di fila finiti senza handshake: tanti quanti i modi = un giro completo a vuoto
+    private bool _slowAttempt;     // il tentativo in corso viene dopo un giro completo a vuoto: dura FullCyclePause in più
+    private DateTime? _udpRetryAtUtc; // relay conosciuto senza «sempre via HTTPS»: quando riprovare una volta l'UDP
+    private bool _udpRetried;      // la riprova dall'UDP è già stata fatta: la prossima solo dopo un cambio di rete
     private IReadOnlyList<VpnPath> _order = [VpnPath.Pubblico];
     private bool _hasLan;
     private string _lanEndpoint = "";
     private bool _lanSeen;              // il PC era nella rete del server quando si è acceso il tunnel
-    private string _addressesAtStart = "";  // gli IPv4 del PC all'accensione
-    private string? _addressesPending;      // la rete nuova (diversa da quella dell'accensione) che deve restare uguale per 6 s
+    private NetworkView _networkAtStart = NetworkView.None; // la rete del PC all'accensione
+    private NetworkView _lastNetwork = NetworkView.None;    // l'ultima rete letta senza errori
+    private string? _addressesPending;      // la rete nuova (un cambio vero) che deve restare uguale per 6 s
     private DateTime? _addressesChangedSinceUtc;
     private DateTime _lastNetworkRestartUtc = DateTime.MinValue;
     private Uri? _relayAddress;         // indirizzo del relay per il profilo acceso (null = niente relay)
     private bool _relayMissing;         // 404/400/426 all'upgrade: il relay non si prova finché la rete non cambia (o per un'ora)
     private DateTime _relayMissingSinceUtc;
-    private string _addressesAtMissing = ""; // gli IPv4 del PC all'accensione del tentativo che ha avuto la risposta «senza relay»
+    private NetworkView _networkAtMissing = NetworkView.None; // la rete all'accensione del tentativo che ha avuto la risposta «senza relay»
     private bool _alwaysRelayApplied;   // il tunnel acceso segue «sempre via HTTPS»
     private string? _invalidRelayWarned; // chiave Relay non valida già scritta nel registro (una volta per valore)
     private IVpnRelayBridge? _bridge;
@@ -133,31 +151,73 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     /// <summary>«Sempre via HTTPS» vale solo se il relay c'è (ponte disponibile, indirizzo ricavato, server che lo ha).</summary>
     private bool WantsAlwaysRelay(ClientSettings settings) => settings.SempreViaHttps && _relayAddress is not null && !_relayMissing;
 
-    private IReadOnlyList<System.Net.IPAddress> Local() => (localAddresses ?? VpnEndpointChoice.LocalAddresses)();
+    /// <summary>
+    /// La rete del PC: gli IPv4 (senza loopback) e i gateway IPv4. Vuota senza indirizzi IPv4 (Wi-Fi giù, rete non ancora
+    /// pronta all'avvio).
+    /// </summary>
+    private sealed record NetworkView(IReadOnlyList<System.Net.IPAddress> Local, string[] Addresses, string[] Gateways)
+    {
+        public static readonly NetworkView None = new([], [], []);
 
-    private IReadOnlyList<System.Net.IPAddress> Gateways()
-        => localGateways is not null ? localGateways()
-            : localAddresses is null ? VpnEndpointChoice.LocalGateways()
-            : []; // indirizzi finti senza gateway finti: nessun gateway (le prove non leggono la rete vera)
+        public bool IsEmpty => Addresses.Length == 0;
+
+        /// <summary>La rete in una stringa, per vedere se è la stessa di prima.</summary>
+        public string Key => IsEmpty ? ""
+            : Gateways.Length == 0 ? string.Join(",", Addresses)
+            : $"{string.Join(",", Addresses)} via {string.Join(",", Gateways)}";
+
+        /// <summary>Vero se le due reti hanno almeno un indirizzo o un gateway in comune (una scheda in più o in meno).</summary>
+        public bool Shares(NetworkView other) => Addresses.Intersect(other.Addresses).Any() || Gateways.Intersect(other.Gateways).Any();
+    }
 
     /// <summary>
-    /// Vero se la rete del PC (indirizzi IPv4 e gateway, <see cref="NetworkKey"/>) è diversa da quella dell'accensione e la
-    /// stessa rete nuova dura da almeno <see cref="NetworkChangeDelay"/>: se cambia ancora (A→B→C) il tempo riparte. Senza
-    /// indirizzi (Wi-Fi giù) si aspetta che tornino; se tornano gli stessi non è cambiato niente. Il confronto è con la rete
-    /// vista all'accensione (di ogni tentativo), non con l'endpoint in uso: passare da un modo all'altro non rimbalza.
+    /// Legge indirizzi e gateway. Se la lettura si rompe vale l'ultima rete letta: un errore del sistema non deve sembrare
+    /// un cambio di rete (e far riaccendere il tunnel).
     /// </summary>
-    private bool AddressesChanged(DateTime t)
+    private NetworkView ReadNetwork()
     {
-        var key = NetworkKey(Local());
-        if (key.Length == 0 || key == _addressesAtStart)
+        static string[] Ipv4(IEnumerable<System.Net.IPAddress> list) => list
+            .Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a)
+                        && !a.Equals(System.Net.IPAddress.Any))
+            .Select(a => a.ToString()).Distinct().Order(StringComparer.Ordinal).ToArray();
+        try
+        {
+            var local = (localAddresses ?? VpnEndpointChoice.LocalAddresses)();
+            var addresses = Ipv4(local);
+            var gateways = addresses.Length == 0 ? []
+                : Ipv4(localGateways is not null ? localGateways()
+                    : localAddresses is null ? VpnEndpointChoice.LocalGateways()
+                    : []); // indirizzi finti senza gateway finti: nessun gateway (le prove non leggono la rete vera)
+            return _lastNetwork = addresses.Length == 0 ? NetworkView.None : new NetworkView(local, addresses, gateways);
+        }
+        catch (Exception)
+        {
+            return _lastNetwork;
+        }
+    }
+
+    /// <summary>
+    /// Vero se il PC è su un'altra rete da almeno <see cref="NetworkChangeDelay"/>. Un'altra rete è una rete senza nessun
+    /// indirizzo IPv4 e nessun gateway in comune con quella dell'accensione, oppure una in cui il PC è passato dentro o fuori
+    /// la rete del server (come nella 2.3.0). Una scheda in più o in meno (cavo e Wi-Fi insieme, dock, hotspot USB) non
+    /// conta: WireGuard cambia strada da solo. Se la rete nuova cambia ancora (A→B→C) il tempo riparte; senza indirizzi
+    /// (Wi-Fi giù) si aspetta che tornino. Il confronto è con la rete vista all'accensione (di ogni tentativo), non con
+    /// l'endpoint in uso: passare da un modo all'altro non rimbalza.
+    /// </summary>
+    private bool NetworkChanged(DateTime t, out bool lanNow)
+    {
+        var network = ReadNetwork();
+        lanNow = _hasLan && VpnEndpointChoice.OnServerLan(_lanEndpoint, network.Local);
+        bool other = !network.IsEmpty && (lanNow != _lanSeen || !network.Shares(_networkAtStart));
+        if (!other)
         {
             _addressesPending = null;
             _addressesChangedSinceUtc = null;
             return false;
         }
-        if (key != _addressesPending)
+        if (network.Key != _addressesPending)
         {
-            _addressesPending = key;
+            _addressesPending = network.Key;
             _addressesChangedSinceUtc = t;
         }
         return t - _addressesChangedSinceUtc!.Value >= NetworkChangeDelay;
@@ -168,25 +228,19 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     {
         if (t - _relayMissingSinceUtc >= VpnRelay.MissingRetryAfter)
             return "è passata un'ora";
-        var key = NetworkKey(Local());
-        return key.Length > 0 && key != _addressesAtMissing ? "la rete è cambiata" : null;
+        // la stessa regola del cambio di rete: una scheda in più o in meno non basta (il relay si riproverebbe a ogni
+        // Wi-Fi che va e viene, con una riga nel registro ogni volta)
+        var network = ReadNetwork();
+        return !network.IsEmpty && !network.Shares(_networkAtMissing) ? "la rete è cambiata" : null;
     }
 
-    /// <summary>
-    /// La rete del PC in una stringa: gli IPv4 (senza loopback) e i gateway IPv4, così una rete diversa che dà lo stesso
-    /// indirizzo conta come un cambio. Vuota senza indirizzi IPv4.
-    /// </summary>
-    private string NetworkKey(IEnumerable<System.Net.IPAddress> local)
+    /// <summary>Si sceglie di nuovo il modo dal primo, con un giro nuovo (tempi normali).</summary>
+    private void ChooseAgain()
     {
-        static string Join(IEnumerable<System.Net.IPAddress> list) => string.Join(",", list
-            .Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a)
-                        && !a.Equals(System.Net.IPAddress.Any))
-            .Select(a => a.ToString()).Distinct().Order(StringComparer.Ordinal));
-        var addresses = Join(local);
-        if (addresses.Length == 0)
-            return "";
-        var gateways = Join(Gateways());
-        return gateways.Length == 0 ? addresses : $"{addresses} via {gateways}";
+        _path = null;
+        _pathKnown = false;
+        _failedAttempts = 0;
+        _slowAttempt = false;
     }
 
     /// <summary>Un passo. Restituisce false se il servizio deve arrendersi (errore e riconnessione disattivata).</summary>
@@ -232,28 +286,33 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             // 404, oppure 400 o 426 all'upgrade (server vecchio o proxy): il relay non si prova finché la rete non cambia
             _relayMissing = true;
             _relayMissingSinceUtc = t;
-            _addressesAtMissing = _addressesAtStart; // se la rete è cambiata dopo l'accensione, la risposta era dell'altra rete
+            _networkAtMissing = _networkAtStart; // se la rete è cambiata dopo l'accensione, la risposta era dell'altra rete
             log(VpnRelay.MissingOnServerLog(missing));
-            _path = _alwaysRelayApplied ? null : NextWithoutRelay(_order);
-            _pathKnown = false;
+            if (_alwaysRelayApplied)
+                ChooseAgain();
+            else
+            {
+                _path = NextWithoutRelay(_order);
+                _pathKnown = false;
+            }
             StopTunnel(t);
             return true;
         }
         bool viaHttps = _path == VpnPath.Relay;
         LastStatus = runner.ReadStatus() is { } read ? read with { StartedUtc = _startedUtc, ViaHttps = viaHttps } : null;
-        if (settings.RiconnettiDaSolo && AddressesChanged(t) && t - _lastNetworkRestartUtc >= NetworkRestartMinInterval)
+        if (settings.RiconnettiDaSolo && NetworkChanged(t, out bool lanNow) && t - _lastNetworkRestartUtc >= NetworkRestartMinInterval)
         {
             _lastNetworkRestartUtc = t; // con indirizzi che cambiano di continuo, al più una riaccensione al minuto
             // Il PC è su un'altra rete (portatile uscito di casa o rientrato, arrivato in azienda, sveglio altrove): si
             // ricomincia dal primo modo in qualunque modo si sia, anche se l'UDP in uso funzionava. Senza riaccendere nessun
             // handshake nuovo parte prima del rinnovo, e una rete che blocca WireGuard si scoprirebbe solo dopo 5 minuti.
-            bool lanNow = _hasLan && VpnEndpointChoice.OnServerLan(_lanEndpoint, Local());
             log(_alwaysRelayApplied ? "La rete è cambiata: riaccendo il tunnel (collegamento sempre via HTTPS)."
                 : lanNow != _lanSeen ? $"La rete è cambiata ({(lanNow ? "dentro" : "fuori")} la rete del server): riaccendo il tunnel con l'endpoint {(lanNow ? "LAN" : "pubblico")}."
                 : viaHttps ? "La rete è cambiata: riaccendo il tunnel provando prima WireGuard in UDP."
                 : "La rete è cambiata: riaccendo il tunnel dal primo modo.");
-            _path = null;
-            _pathKnown = false;
+            ChooseAgain();
+            _udpRetryAtUtc = null; // su un'altra rete il relay può tornare «conosciuto» per caso: la riprova dall'UDP torna possibile
+            _udpRetried = false;
             StopTunnel(t);
             return true;
         }
@@ -261,7 +320,9 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             return true;
         if (_exitApplied && !_exitVerified && LastStatus?.LastHandshakeUtc is not null && CheckExit(t))
             return true;
-        if (_exitApplied && !_exitVerified && LastStatus?.LastHandshakeUtc is null && t - _startedUtc > ExitHandshakeTimeout)
+        if (LastStatus?.LastHandshakeUtc is not null)
+            _exitSinceUtc = null; // il server risponde: se più avanti smette, i 45 s ripartono dalla prossima accensione
+        else if (_exitApplied && !_exitVerified && _exitSinceUtc is { } exitSince && t - exitSince > ExitHandshakeTimeout)
         {
             // con tutto il traffico nel tunnel il server non risponde nemmeno: si torna come prima e si riprova tra un po'
             // (se non si facesse, il PC resterebbe senza Internet finché qualcuno non toglie la spunta)
@@ -275,21 +336,50 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         if (LastStatus?.LastHandshakeUtc is not null)
         {
             if (!_pathKnown && viaHttps)
+            {
                 log("Server raggiunto via HTTPS.");
+                if (!_alwaysRelayApplied && !_udpRetried)
+                    _udpRetryAtUtc = t + RelayUdpRetryAfter;
+            }
             _pathKnown = true;
+            _failedAttempts = 0;
+            _slowAttempt = false;
+            if (viaHttps && _udpRetryAtUtc is { } retryAt && t >= retryAt && !_alwaysRelayApplied && _order.Count > 1
+                && settings.RiconnettiDaSolo)
+            {
+                // il relay può essere diventato «conosciuto» per caso (il server è tornato proprio durante quel tentativo):
+                // una sola riprova dal primo modo. Se l'UDP non risponde il giro torna al relay, e non si riprova più fino
+                // al prossimo cambio di rete (o al riavvio del servizio)
+                _udpRetryAtUtc = null;
+                _udpRetried = true;
+                log("Collegamento via HTTPS in uso da 15 minuti: riprovo una volta WireGuard in UDP dal primo modo.");
+                ChooseAgain();
+                StopTunnel(t);
+                return true;
+            }
         }
-        else if (_order.Count > 1 && !_pathKnown && settings.RiconnettiDaSolo && _path is { } path
-                 && t - _startedUtc > VpnEndpointChoice.AttemptTimeout(path))
+        else if (_order.Count > 1 && !_pathKnown && settings.RiconnettiDaSolo && _path is { } path && LastStatus is not null)
         {
             // senza handshake: hairpin NAT mancante (dalla LAN il nome pubblico non risponde), un firewall che blocca
-            // WireGuard, il server spento… si prova il modo dopo
+            // WireGuard, il server spento… si prova il modo dopo. Il giro ha i suoi tempi: qui non vale l'attesa del primo
+            // handshake di NeedsReconnect (il tentativo dopo un giro a vuoto dura più di quella)
+            if (t - _startedUtc <= VpnEndpointChoice.AttemptTimeout(path) + (_slowAttempt ? FullCyclePause : TimeSpan.Zero))
+                return true;
             var next = VpnEndpointChoice.Next(_order, path);
-            log(next switch
+            // un giro completo senza nessun handshake (server spento, Internet assente): il tentativo dopo resta acceso 2
+            // minuti in più, così l'adattatore non si ricrea ogni 20-30 s e il registro non si riempie. WireGuard intanto
+            // riprova l'handshake da solo: se il server torna si collega subito
+            _slowAttempt = ++_failedAttempts >= _order.Count;
+            if (_slowAttempt)
+                _failedAttempts = 0;
+            var how = next switch
             {
-                VpnPath.Relay => "Nessun contatto col server: provo il collegamento via HTTPS.",
-                VpnPath.Lan => "Nessun contatto col server: provo l'endpoint LAN.",
-                _ => "Nessun contatto col server: provo l'endpoint pubblico.",
-            });
+                VpnPath.Relay => "provo il collegamento via HTTPS",
+                VpnPath.Lan => "provo l'endpoint LAN",
+                _ => "provo l'endpoint pubblico",
+            };
+            log(_slowAttempt ? $"Nessun contatto col server in nessun modo: {how} e aspetto 2 minuti prima di continuare il giro."
+                : $"Nessun contatto col server: {how}.");
             _path = next;
             StopTunnel(t);
             return true;
@@ -297,8 +387,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         if (ServicePolicy.NeedsReconnect(settings, LastStatus, _startedUtc, t))
         {
             log("Il tunnel non risponde: riconnessione.");
-            _path = null; // la rete può essere cambiata (PC portatile): si sceglie di nuovo dall'inizio
-            _pathKnown = false;
+            ChooseAgain(); // la rete può essere cambiata (PC portatile): si sceglie di nuovo dall'inizio
             StopTunnel(t);
         }
         return true;
@@ -319,11 +408,11 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         try
         {
             var cfg = profile.Config!;
-            var local = Local();
+            var network = ReadNetwork();
             _hasLan = cfg.LanEndpoint.Length > 0;
             _lanEndpoint = cfg.LanEndpoint;
-            _lanSeen = _hasLan && VpnEndpointChoice.OnServerLan(cfg.LanEndpoint, local);
-            _addressesAtStart = NetworkKey(local);
+            _lanSeen = _hasLan && VpnEndpointChoice.OnServerLan(cfg.LanEndpoint, network.Local);
+            _networkAtStart = network;
             _addressesPending = null;
             _addressesChangedSinceUtc = null;
             if (relayBridge is not null && VpnRelay.HasInvalidRelayKey(cfg) && _invalidRelayWarned != cfg.Relay)
@@ -335,10 +424,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             _relayAddress = relayBridge is not null && !_relayMissing ? VpnRelay.AddressFor(cfg) : null;
             bool always = WantsAlwaysRelay(settings);
             if (always != _alwaysRelayApplied)
-            {
-                _path = null; // «sempre via HTTPS» acceso o spento: si sceglie di nuovo
-                _pathKnown = false;
-            }
+                ChooseAgain(); // «sempre via HTTPS» acceso o spento: si sceglie di nuovo
             _alwaysRelayApplied = always;
             _order = VpnEndpointChoice.Order(_lanSeen, _hasLan, _relayAddress is not null, always);
             if (_path is not { } chosen || !_order.Contains(chosen))
@@ -380,6 +466,10 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             // connessione del relay ci entrerebbe
             runner.Start(VpnExit.Apply(VpnEndpointChoice.Apply(cfg, _path.Value, relayPort), exit), ClientPaths.AdapterName, outsideTunnel);
             _startedUtc = t;
+            if (!exit)
+                _exitSinceUtc = null;
+            else
+                _exitSinceUtc ??= t; // con l'uscita già accesa e nessun handshake da allora il tempo continua
             LastStatus = null;
             _activeProfile = cfg;
             _exitApplied = exit;
