@@ -154,6 +154,23 @@ public sealed class ViaHttpsIndirizzoTests
     public void ServerSenzaRelay_SiRiconosceDallaRisposta(int? status, bool missing)
         => Assert.Equal(missing, VpnRelay.IsMissingOnServer((HttpStatusCode?)status));
 
+    [Theory]
+    [InlineData(new byte[] { 1, 0, 0, 0 }, 148, true)]  // inizio dell'handshake
+    [InlineData(new byte[] { 2, 0, 0, 0 }, 92, true)]   // risposta
+    [InlineData(new byte[] { 3, 0, 0, 0 }, 64, true)]   // cookie
+    [InlineData(new byte[] { 4, 0, 0, 0 }, 32, true)]   // dati (keepalive: 32 byte)
+    [InlineData(new byte[] { 4, 0, 0, 0 }, 31, false)]  // troppo corto
+    [InlineData(new byte[] { 0, 0, 0, 0 }, 64, false)]
+    [InlineData(new byte[] { 5, 0, 0, 0 }, 64, false)]
+    [InlineData(new byte[] { 4, 0, 1, 0 }, 64, false)]  // i tre byte riservati devono essere zero
+    [InlineData(new byte[] { 4, 0, 0, 9 }, 64, false)]
+    public void DatagrammaDiWireGuard_SiRiconosceDallIntestazione(byte[] head, int length, bool expected)
+    {
+        var datagram = new byte[length];
+        head.CopyTo(datagram, 0);
+        Assert.Equal(expected, VpnRelay.LooksLikeWireGuard(datagram));
+    }
+
     [Fact]
     public void Tempi_UdpVentiSecondi_RelayTrenta()
     {

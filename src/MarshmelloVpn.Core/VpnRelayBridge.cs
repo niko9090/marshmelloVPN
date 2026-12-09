@@ -27,8 +27,8 @@ public interface IVpnRelayBridge : IDisposable
 
 /// <summary>
 /// Ponte UDP ↔ WebSocket (protocollo relay 1). I datagrammi che WireGuard manda a 127.0.0.1:&lt;porta&gt; diventano messaggi
-/// binari; i messaggi binari diventano datagrammi verso l'indirizzo da cui WireGuard ha scritto l'ultima volta; i messaggi
-/// di testo si ignorano. Se il WebSocket cade (o non si apre) si riapre dopo 1, 2, 5 e poi 15 secondi: intanto i
+/// binari (solo quelli con l'aspetto di WireGuard, <see cref="VpnRelay.LooksLikeWireGuard"/>); i messaggi binari diventano
+/// datagrammi verso l'indirizzo da cui WireGuard ha scritto l'ultima volta; i messaggi di testo si ignorano. Se il WebSocket cade (o non si apre) si riapre dopo 1, 2, 5 e poi 15 secondi: intanto i
 /// datagrammi si scartano, WireGuard ritrasmette da solo. Nel registro solo aperture, cadute e il primo errore di una
 /// serie, mai il contenuto dei pacchetti.
 /// </summary>
@@ -65,13 +65,19 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
     public IPEndPoint Start(Uri address, IPAddress? serverIp)
     {
         ArgumentNullException.ThrowIfNull(address);
+        if (!address.IsAbsoluteUri || address.Scheme is not ("wss" or "ws"))
+            throw new ArgumentException("Il collegamento via HTTPS vuole un indirizzo wss://.", nameof(address));
         lock (_gate)
         {
             if (_cts is not null)
                 throw new InvalidOperationException("Il ponte è già aperto.");
-            var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            Socket? udp = null;
+            SocketsHttpHandler? handler = null;
+            CancellationTokenSource? cts = null;
             try
             {
+                handler = CreateHandler(address.IdnHost, serverIp, useSystemProxy);
+                udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
                 try
                 {
                     udp.IOControl(SioUdpConnReset, new byte[4], null);
@@ -80,19 +86,55 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
                 {
                 }
                 udp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                var local = (IPEndPoint)udp.LocalEndPoint!;
+                cts = new CancellationTokenSource();
+                var ct = cts.Token;
+                var socket = udp;
+                _udpLoop = Task.Run(() => RunGuardedAsync("UDP", c => UdpLoopAsync(socket, c), Log, ct));
+                _webSocketLoop = Task.Run(() => RunGuardedAsync("WebSocket", c => WebSocketLoopAsync(address, handler, socket, c), Log, ct));
+                (_udp, _handler, _cts) = (udp, handler, cts);
+                return local;
             }
             catch
             {
-                udp.Dispose();
+                // qualunque cosa vada storta a metà, non resta aperto niente (socket UDP, connessione HTTP, cicli)
+                cts?.Cancel();
+                udp?.Dispose();
+                handler?.Dispose();
+                cts?.Dispose();
                 throw;
             }
-            _udp = udp;
-            _handler = CreateHandler(address.IdnHost, serverIp, useSystemProxy);
-            _cts = new CancellationTokenSource();
-            var ct = _cts.Token;
-            _udpLoop = Task.Run(() => UdpLoopAsync(udp, ct));
-            _webSocketLoop = Task.Run(() => WebSocketLoopAsync(address, _handler, udp, ct));
-            return (IPEndPoint)udp.LocalEndPoint!;
+        }
+    }
+
+    /// <summary>
+    /// Rete di sicurezza dei due cicli in sottofondo: un'eccezione inattesa non li ferma in silenzio. Si scrive nel registro
+    /// (le prime volte) e il ciclo riparte dopo 1, 2, 5, poi 15 s. Finisce quando il ciclo termina da sé o il ponte si chiude.
+    /// </summary>
+    internal static async Task RunGuardedAsync(string name, Func<CancellationToken, Task> loop, Action<string> log, CancellationToken ct)
+    {
+        int faults = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await loop(ct);
+                return;
+            }
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                faults++;
+                if (faults <= 3)
+                    log($"Collegamento via HTTPS: errore inatteso nel ciclo {name} ({ex.GetType().Name}: {ex.Message}): lo riavvio.");
+                else if (faults == 4)
+                    log($"Collegamento via HTTPS: il ciclo {name} continua a fallire. Lo riavvio ogni 15 secondi senza scriverlo più.");
+                if (!await DelayAsync(VpnRelay.ReconnectDelay(faults), ct))
+                    return;
+            }
         }
     }
 
@@ -166,8 +208,12 @@ public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemPro
             {
                 return;
             }
+            // Su 127.0.0.1 può scrivere qualunque programma: conta solo ciò che ha l'aspetto di WireGuard. Il resto non cambia
+            // il mittente a cui vanno le risposte del server e non arriva al server.
+            if (!VpnRelay.LooksLikeWireGuard(buffer.AsSpan(0, received.ReceivedBytes)))
+                continue;
             _wireGuard = (IPEndPoint)received.RemoteEndPoint;
-            if (received.ReceivedBytes is < 1 or > VpnRelay.MaxMessage || _webSocket is not { } ws)
+            if (received.ReceivedBytes > VpnRelay.MaxMessage || _webSocket is not { } ws)
                 continue;
             try
             {

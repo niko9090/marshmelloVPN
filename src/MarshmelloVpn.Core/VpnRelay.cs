@@ -30,6 +30,13 @@ public static class VpnRelay
     /// <summary>La riga del registro quando il server non ha il relay (versione vecchia di rdpm-sync).</summary>
     public const string MissingOnServerLog = "Il server non ha il collegamento via HTTPS: aggiornalo.";
 
+    /// <summary>
+    /// Vero se il datagramma ha l'aspetto di WireGuard: almeno 32 byte (il keepalive, il più corto), tipo 1-4 nel primo byte
+    /// (handshake, risposta, cookie, dati) e i tre byte riservati a zero. Il ponte su 127.0.0.1 porta al server solo questi.
+    /// </summary>
+    public static bool LooksLikeWireGuard(ReadOnlySpan<byte> datagram)
+        => datagram.Length >= 32 && datagram[0] is >= 1 and <= 4 && datagram[1] == 0 && datagram[2] == 0 && datagram[3] == 0;
+
     /// <summary>Attesa prima del nuovo tentativo, dato il numero di tentativi falliti di fila (da 1).</summary>
     public static TimeSpan ReconnectDelay(int failures) => ReconnectDelays[Math.Clamp(failures - 1, 0, ReconnectDelays.Count - 1)];
 

@@ -172,15 +172,27 @@ public sealed class ViaHttpsPonteTests : IAsyncLifetime
         return await udp.ReceiveAsync(cts.Token);
     }
 
+    /// <summary>Un datagramma con l'aspetto di WireGuard (tipo 4, dati; tre byte a zero; almeno 32 byte) che porta <paramref name="text"/>.</summary>
+    internal static byte[] Wg(string text)
+    {
+        var body = Encoding.UTF8.GetBytes(text);
+        var packet = new byte[Math.Max(32, 16 + body.Length)];
+        packet[0] = 4;
+        body.CopyTo(packet, 16);
+        return packet;
+    }
+
+    internal static string Text(byte[] packet) => Encoding.UTF8.GetString(packet, 16, packet.Length - 16).TrimEnd((char)0);
+
     /// <summary>Un giro completo: dal WireGuard di questo PC al server e ritorno, passando dal ponte.</summary>
     private async Task RoundTrip(IPEndPoint bridge, string text)
     {
-        await _clientWg.SendAsync(Encoding.UTF8.GetBytes(text), bridge);
+        await _clientWg.SendAsync(Wg(text), bridge);
         var atServer = await Receive(_serverWg);
-        Assert.Equal(text, Encoding.UTF8.GetString(atServer.Buffer));
-        await _serverWg.SendAsync(Encoding.UTF8.GetBytes("risposta a " + text), atServer.RemoteEndPoint);
+        Assert.Equal(text, Text(atServer.Buffer));
+        await _serverWg.SendAsync(Wg("risposta a " + text), atServer.RemoteEndPoint);
         var back = await Receive(_clientWg);
-        Assert.Equal("risposta a " + text, Encoding.UTF8.GetString(back.Buffer));
+        Assert.Equal("risposta a " + text, Text(back.Buffer));
         Assert.Equal(bridge, back.RemoteEndPoint); // risponde dalla porta che WireGuard ha come endpoint
     }
 
@@ -213,6 +225,55 @@ public sealed class ViaHttpsPonteTests : IAsyncLifetime
         await Until(() => bridge.Connected);
         await RoundTrip(local, "con-rumore");
         await RoundTrip(local, "ancora");
+    }
+
+    [Fact]
+    public async Task Ponte_UnAltroProgrammaSu127_NonCambiaIlMittente_EIlSuoDatagrammaNonVaAlServer()
+    {
+        var relay = await StartRelay();
+        using var bridge = NewBridge();
+        var local = bridge.Start(Address(relay), IPAddress.Loopback);
+        await Until(() => bridge.Connected);
+        await RoundTrip(local, "primo");
+
+        using var other = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        await other.SendAsync(Encoding.UTF8.GetBytes("non sono WireGuard, ma sono lungo più di 32 byte"), local);
+        var corto = Wg("x")[..31];
+        await other.SendAsync(corto, local);
+        await _clientWg.SendAsync(Wg("dopo"), local);
+        var atServer = await Receive(_serverWg);
+        Assert.Equal("dopo", Text(atServer.Buffer)); // gli altri due non sono arrivati al server
+
+        await _serverWg.SendAsync(Wg("risposta"), atServer.RemoteEndPoint);
+        var back = await Receive(_clientWg);         // la risposta va ancora a WireGuard, non all'altro programma
+        Assert.Equal("risposta", Text(back.Buffer));
+        Assert.Equal(0, other.Available);
+    }
+
+    [Fact]
+    public async Task Ponte_IndirizzoNonValido_NonApreNiente_EIlPonteRestaUtilizzabile()
+    {
+        var relay = await StartRelay();
+        using var bridge = NewBridge();
+        Assert.Throws<ArgumentException>(() => bridge.Start(new Uri("relativo", UriKind.Relative), IPAddress.Loopback));
+        Assert.Throws<ArgumentException>(() => bridge.Start(new Uri("https://relay.prova.invalid/"), IPAddress.Loopback));
+        var local = bridge.Start(Address(relay), IPAddress.Loopback); // niente rimasto a metà: si apre normalmente
+        await Until(() => bridge.Connected);
+        await RoundTrip(local, "dopo-gli-errori");
+    }
+
+    [Fact]
+    public async Task Ponte_ReteDiSicurezza_UnErroreInattesoNelCicloSiScriveEIlCicloRiparte()
+    {
+        int runs = 0;
+        var log = new List<string>();
+        await VpnRelayBridge.RunGuardedAsync("prova", _ => ++runs == 1 ? throw new InvalidOperationException("guasto di prova") : Task.CompletedTask,
+            log.Add, CancellationToken.None);
+        Assert.Equal(2, runs);                   // ripartito dopo l'errore, poi finito da sé
+        Assert.Single(log, l => l.Contains("guasto di prova"));
+
+        using var cts = new CancellationTokenSource(300);
+        await VpnRelayBridge.RunGuardedAsync("prova", _ => throw new InvalidOperationException("sempre"), _ => { }, cts.Token); // finisce col ponte chiuso
     }
 
     [Fact]
