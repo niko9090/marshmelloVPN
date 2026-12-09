@@ -68,23 +68,30 @@ internal static class ClientServiceHost
                 relayBridge: () => new VpnRelayBridge(Log)); // collegamento di riserva via HTTPS per le reti che bloccano WireGuard
             var hostNames = NewHostNames();
             using var peers = new PeerAgent(Log);
+            var guard = new ServiceStepGuard(() => DateTime.UtcNow, Log); // un errore imprevisto in un passo non ferma il servizio
             SetStatus(Running, 0, 0);
             try
             {
                 do
                 {
-                    if (!supervisor.Tick())
+                    bool keepGoing = guard.Run(() =>
+                    {
+                        if (!supervisor.Tick())
+                            return false;
+                        var active = supervisor.ActiveProfile;
+                        hostNames.Sync(active is not null, active?.AllowedIPs, DateTime.UtcNow);
+                        if (active is not null && WireGuardConfig.TryParseCidr(active.Address, out var ip, out _))
+                            peers.Listen(System.Net.IPAddress.Parse(ip));
+                        else
+                            peers.Stop();
+                        WriteStatus(supervisor.LastStatus);
+                        return true;
+                    });
+                    if (!keepGoing)
                     {
                         exitCode = 1;
                         break;
                     }
-                    var active = supervisor.ActiveProfile;
-                    hostNames.Sync(active is not null, active?.AllowedIPs, DateTime.UtcNow);
-                    if (active is not null && WireGuardConfig.TryParseCidr(active.Address, out var ip, out _))
-                        peers.Listen(System.Net.IPAddress.Parse(ip));
-                    else
-                        peers.Stop();
-                    WriteStatus(supervisor.LastStatus);
                 }
                 while (!StopEvent.WaitOne(2000));
             }
@@ -139,17 +146,9 @@ internal static class ClientServiceHost
             StatusFileWriter.TryWrite(ClientPaths.Status(_programData), status.Format());
     }
 
+    /// <summary>Una riga in servizio.log (oltre 5 MB il file diventa servizio.log.1, vedi <see cref="ServiceLog"/>).</summary>
     private static void Log(string message)
-    {
-        try
-        {
-            Directory.CreateDirectory(ClientPaths.DataDirectory(_programData));
-            File.AppendAllText(ClientPaths.Log(_programData), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}\r\n");
-        }
-        catch (IOException)
-        {
-        }
-    }
+        => ServiceLog.Append(ClientPaths.Log(_programData), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}");
 
     private static void TryDelete(string path)
     {

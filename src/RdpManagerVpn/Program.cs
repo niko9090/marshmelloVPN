@@ -151,17 +151,7 @@ internal static class Program
     /// <summary>Importazione del tunnel di RdpManager; l'esito va anche nel registro del servizio.</summary>
     private static int RunImport(string programData)
     {
-        void Log(string message)
-        {
-            try
-            {
-                Directory.CreateDirectory(ClientPaths.DataDirectory(programData));
-                File.AppendAllText(ClientPaths.Log(programData), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}\r\n");
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
-        }
+        void Log(string message) => ServiceLog.Append(ClientPaths.Log(programData), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}");
 
         var migration = new RdpManagerMigration(new MigrationPaths(programData), new WindowsServiceOps(new ProcessCommandRunner()),
             () => DateTime.UtcNow, Thread.Sleep, Log)
