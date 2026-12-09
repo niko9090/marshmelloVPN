@@ -10,8 +10,12 @@
 - L'ordine dei tentativi: fuori dalla rete del server prima WireGuard verso l'indirizzo pubblico (20 secondi), poi via
   HTTPS (30 secondi), poi l'indirizzo di casa se il profilo ce l'ha; dentro la rete del server prima l'indirizzo di casa,
   poi quello pubblico, poi via HTTPS. Quello che funziona resta in uso finché la rete non cambia o la VPN non risponde
-  più per 5 minuti. Col collegamento via HTTPS in uso, se il PC passa a un'altra rete si riprova prima WireGuard normale,
-  che dove passa è più veloce.
+  più per 5 minuti.
+- Quando il PC passa a un'altra rete (gli indirizzi cambiano e restano diversi per qualche secondo) la VPN si riaccende e
+  ricomincia dal primo tentativo, anche se WireGuard normale stava funzionando: arrivando su una rete che lo blocca (per
+  esempio il Wi-Fi dell'ufficio dopo il 5G) si passa al collegamento via HTTPS in circa 20 secondi invece che dopo 5
+  minuti, e dal collegamento via HTTPS si torna a WireGuard normale dove passa, che è più veloce. Un Wi-Fi che cade e
+  torna con gli stessi indirizzi non riaccende niente.
 - Lo stato nell'icona e nella plancia dice «Connesso via HTTPS» quando si usa il collegamento di riserva; il registro del
   servizio scrive per esempio «Tunnel acceso (via HTTPS: la rete blocca WireGuard)».
 - Nel menu dell'icona, «Collegamento sempre via HTTPS» salta WireGuard normale e usa subito il collegamento via HTTPS: per

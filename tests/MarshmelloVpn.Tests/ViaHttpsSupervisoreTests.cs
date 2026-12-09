@@ -276,10 +276,90 @@ public sealed class ViaHttpsSupervisoreTests
         rig.AnswersOn = h => h == Bridge;
         rig.Run(60);
         Assert.All(rig.Hosts, h => Assert.Equal(Bridge, h));
-        rig.Local = OtherNetwork;                  // la rete cambia: il ponte si riapre da sé, il tunnel resta
         int before = rig.Hosts.Count;
+        rig.Local = OtherNetwork;                  // la rete cambia: si riaccende, sempre col relay
+        rig.Run(10);
+        Assert.Equal(before + 1, rig.Hosts.Count);
+        Assert.All(rig.Hosts, h => Assert.Equal(Bridge, h));
+        rig.Run(60);
+        Assert.Equal(before + 1, rig.Hosts.Count);
+    }
+
+    [Fact]
+    public void UdpConosciuto_LaReteCambiaPerSeiSecondi_SiRicominciaDalPrimoModo_ESeBloccaWireGuardInVentiSecondiIlRelay()
+    {
+        // il portatile arriva dal 5G sul Wi-Fi aziendale che blocca WireGuard: senza riaccendere si aspetterebbero 5 minuti
+        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere) { AnswersOn = h => h == Public };
+        rig.Run(60);
+        Assert.Equal([Public], rig.Hosts);
+        rig.Local = OtherNetwork;
+        rig.AnswersOn = h => h == Bridge;
+        rig.Run(4);
+        Assert.Single(rig.Hosts);                  // non ancora: deve restare diversa per 6 s
+        rig.Run(6);
+        Assert.Equal([Public, Public], rig.Hosts); // di nuovo dal primo modo, anche se era lo stesso UDP
+        Assert.Single(rig.Log, l => l.Contains("rete è cambiata"));
         rig.Run(30);
-        Assert.Equal(before, rig.Hosts.Count);
+        Assert.Equal([Public, Public, Bridge], rig.Hosts);
+        Assert.InRange(rig.Starts[2] - rig.Starts[1], VpnEndpointChoice.SwitchTimeout, VpnEndpointChoice.SwitchTimeout + TimeSpan.FromSeconds(6));
+    }
+
+    [Fact]
+    public void UdpInUso_WiFiCheCadeETornaConGliStessiIndirizzi_NonRiaccende()
+    {
+        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere) { AnswersOn = h => h == Public };
+        rig.Run(30);
+        rig.Local = [];                            // indirizzi spariti: si aspetta che tornino
+        rig.Run(40);
+        rig.Local = OtherNetwork;                  // un indirizzo diverso per un solo giro
+        rig.Run(2);
+        rig.Local = Elsewhere;                     // di nuovo gli stessi
+        rig.Run(60);
+        Assert.Equal([Public], rig.Hosts);
+    }
+
+    [Fact]
+    public void LaReteCambiaEsceAncheDallaReteDelServer_UnaSolaRiaccensione()
+    {
+        var rig = new Rig(ConfWithLan(), OnLan) { AnswersOn = _ => true };
+        rig.Run(30);
+        Assert.Equal([Lan], rig.Hosts);
+        rig.Local = Elsewhere;                     // cambiano gli indirizzi e insieme si esce dalla rete del server
+        rig.Run(20);
+        Assert.Equal([Lan, Public], rig.Hosts);
+        Assert.Single(rig.Log, l => l.Contains("rete è cambiata"));
+        Assert.Contains(rig.Log, l => l.Contains("fuori la rete del server"));
+    }
+
+    [Fact]
+    public void SempreViaHttps_RelayAssente_DopoUnCambioDiReteSiRiaccendeDavveroColRelay()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere)
+        {
+            Settings = new ClientSettings { SempreViaHttps = true }, RelayMissing = HttpStatusCode.NotFound, AnswersOn = _ => true,
+        };
+        rig.Run(30);
+        Assert.Equal([Bridge, Public], rig.Hosts); // relay assente: automatico, l'UDP funziona
+        rig.RelayMissing = null;                   // sull'altra rete il relay passa
+        rig.Local = OtherNetwork;
+        rig.Run(20);
+        Assert.Equal([Bridge, Public, Bridge], rig.Hosts);
+        Assert.False(rig.Bridges[^1].Disposed);
+        rig.Run(60);
+        Assert.Equal(3, rig.Hosts.Count);          // una sola riaccensione
+    }
+
+    [Fact]
+    public void ServerSenzaRelay_SiConfrontaConGliIndirizziDellAccensione()
+    {
+        // la rete è cambiata fra l'accensione e la risposta 404: quella risposta era dell'altra rete, il relay si riprova
+        var rig = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { SempreViaHttps = true } };
+        rig.Run(2);
+        rig.Local = OtherNetwork;
+        rig.Bridges[0].RelayMissingStatus = HttpStatusCode.NotFound;
+        rig.Run(4);
+        Assert.Contains(rig.Log, l => l.Contains("Riprovo anche il collegamento via HTTPS (la rete è cambiata)"));
+        Assert.Equal(2, rig.Bridges.Count);
     }
 
     [Fact]
@@ -383,11 +463,11 @@ public sealed class ViaHttpsSupervisoreTests
     }
 
     [Fact]
-    public void UscitaDaCasa_SenzaIndirizzoDaTenereFuori_AccendeSenzaUscita_LoScrive_ERiprovaDopoCinqueMinuti()
+    public void UscitaDaCasa_SenzaIndirizzoDaTenereFuori_AccendeSenzaUscita_ENonSpegneIlTunnelOgniCinqueMinuti()
     {
         var rig = new Rig(ConfWithLan(), Elsewhere)
         {
-            Route = _ => VpnRelayRoute.Unknown,
+            Route = _ => VpnRelayRoute.Unknown,    // server solo IPv6, DNS oltre 3 s, proxy senza nome risolvibile…
             Settings = new ClientSettings { SempreViaHttps = true, UscitaDaCasa = true },
             AnswersOn = h => h == Bridge,
         };
@@ -395,15 +475,36 @@ public sealed class ViaHttpsSupervisoreTests
         Assert.Equal([Bridge], rig.Hosts);
         Assert.DoesNotContain("0.0.0.0/1", rig.Adapters[0].Routes); // senza uscita: la connessione del relay non entra nel tunnel
         Assert.Single(rig.Log, l => l.Contains("Uscita da casa sospesa"));
-        rig.Run(120);
-        Assert.Single(rig.Hosts);                  // e non si riaccende di continuo
-        Assert.Equal(VpnExitState.InVerifica, rig.Sup.ExitState(rig.Settings));
+        rig.Run(3 * (int)ClientSupervisor.ExitPause.TotalSeconds);
+        Assert.Single(rig.Hosts);                  // il tunnel che funziona resta acceso: si riprova solo a un'accensione vera
+        Assert.Single(rig.Log, l => l.Contains("Uscita da casa sospesa"));
 
-        rig.Route = _ => new VpnRelayRoute(RelayIp); // il nome ora si risolve
-        rig.Run((int)ClientSupervisor.ExitPause.TotalSeconds);
+        rig.Route = _ => new VpnRelayRoute(RelayIp); // il nome ora si risolve; la rete cambia: accensione vera
+        rig.Local = OtherNetwork;
+        rig.Run(10);
         Assert.Equal([Bridge, Bridge], rig.Hosts);
         Assert.Contains("0.0.0.0/1", rig.Adapters[^1].Routes);
         Assert.Contains("198.51.100.6/32", rig.Adapters[^1].Routes);
+    }
+
+    [Fact]
+    public void UscitaDaCasa_SospesaPerLIndirizzo_SiRiprovaTogliendoERimettendoLaSpunta()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere)
+        {
+            Route = _ => VpnRelayRoute.Unknown,
+            Settings = new ClientSettings { SempreViaHttps = true, UscitaDaCasa = true },
+            AnswersOn = h => h == Bridge,
+        };
+        rig.Run(10);
+        rig.Settings = new ClientSettings { SempreViaHttps = true };
+        rig.Run(4);
+        Assert.Single(rig.Hosts);                  // già senza uscita: niente da riaccendere
+        rig.Route = _ => new VpnRelayRoute(RelayIp);
+        rig.Settings = new ClientSettings { SempreViaHttps = true, UscitaDaCasa = true };
+        rig.Run(4);
+        Assert.Equal([Bridge, Bridge], rig.Hosts);
+        Assert.Contains("0.0.0.0/1", rig.Adapters[^1].Routes);
     }
 
     [Fact]

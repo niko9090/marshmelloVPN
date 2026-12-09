@@ -36,10 +36,13 @@ di quel repository. marshmelloVPN usa solo questa parte:
   ponte UDP su `127.0.0.1` ↔ WebSocket (solo datagrammi con l'aspetto di WireGuard), certificato non controllato (dentro
   passa solo WireGuard, già cifrato), proxy di sistema, riapertura dopo 1, 2, 5 e poi 15 s (di nuovo da 1 s solo dopo una
   connessione utile: almeno un datagramma dal server o 30 s aperta). Risposta `404`, o `400`/`426` all'upgrade = relay
-  assente (server vecchio, o un proxy che non lo lascia passare): non si riprova finché non cambiano gli indirizzi IPv4 del
-  PC, e comunque per un'ora. Con l'uscita da casa resta fuori dalle rotte del tunnel l'IPv4 del server del relay, o del
-  proxy se il ponte ne usa uno (allora il nome del server non si risolve); se in 3 s non si trova, il tunnel si accende
-  senza uscita e la riprova dopo 5 minuti. Senza indirizzo il ponte va comunque al nome. Codice:
+  assente (server vecchio, o un proxy che non lo lascia passare): non si riprova finché gli indirizzi IPv4 del PC non sono
+  diversi da quelli dell'accensione di quel tentativo, e comunque per un'ora. Con l'uscita da casa resta fuori dalle rotte
+  del tunnel l'IPv4 del server del relay, o del proxy se il ponte ne usa uno (allora il nome del server non si risolve);
+  se in 3 s non si trova, il tunnel si accende senza uscita e la riprova solo alla prossima accensione vera (cambio di
+  rete, tunnel che non risponde, impostazioni cambiate), non a tempo. Senza indirizzo il ponte va comunque al nome. Se gli
+  indirizzi IPv4 del PC cambiano e restano diversi per 6 s il servizio riaccende dal primo modo, in qualunque modo sia
+  (anche in UDP). Codice:
   `src/MarshmelloVpn.Core/VpnRelay.cs`, `VpnRelayBridge.cs` e `VpnRelayRoute.cs`.
 - Le prove usano un server finto con le stesse risposte (`tests/MarshmelloVpn.Tests/FakeSyncServer.cs`).
 
