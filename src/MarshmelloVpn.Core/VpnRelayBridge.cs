@@ -1,0 +1,328 @@
+using System.Net;
+using System.Net.Http;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+
+namespace MarshmelloVpn.Core;
+
+/// <summary>
+/// Il ponte locale del collegamento via HTTPS, dietro un'interfaccia così il supervisore del servizio si prova con un finto.
+/// </summary>
+public interface IVpnRelayBridge : IDisposable
+{
+    /// <summary>
+    /// Apre il ponte: un socket UDP su 127.0.0.1 a porta libera (l'endpoint da dare a WireGuard, restituito) e, in
+    /// sottofondo, il WebSocket verso <paramref name="address"/>. Con <paramref name="serverIp"/> la connessione va a
+    /// quell'indirizzo (lo stesso tolto dalle rotte del tunnel), con il nome dell'indirizzo nel TLS e nell'Host.
+    /// </summary>
+    IPEndPoint Start(Uri address, IPAddress? serverIp);
+
+    /// <summary>Il server ha risposto all'upgrade con 404, 400 o 426: non ha il relay. Il ponte non riprova più.</summary>
+    bool ServerLacksRelay { get; }
+
+    /// <summary>Il WebSocket è aperto in questo momento.</summary>
+    bool Connected { get; }
+}
+
+/// <summary>
+/// Ponte UDP ↔ WebSocket (protocollo relay 1). I datagrammi che WireGuard manda a 127.0.0.1:&lt;porta&gt; diventano messaggi
+/// binari; i messaggi binari diventano datagrammi verso l'indirizzo da cui WireGuard ha scritto l'ultima volta; i messaggi
+/// di testo si ignorano. Se il WebSocket cade (o non si apre) si riapre dopo 1, 2, 5 e poi 15 secondi: intanto i
+/// datagrammi si scartano, WireGuard ritrasmette da solo. Nel registro solo aperture, cadute e il primo errore di una
+/// serie, mai il contenuto dei pacchetti.
+/// </summary>
+public sealed class VpnRelayBridge(Action<string>? log = null, bool useSystemProxy = true) : IVpnRelayBridge
+{
+    private const int SioUdpConnReset = -1744830452; // SIO_UDP_CONNRESET: niente errori per l'ICMP «porta irraggiungibile»
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
+
+    private readonly Action<string> _log = log ?? (_ => { });
+    private readonly object _gate = new();
+    private Socket? _udp;
+    private SocketsHttpHandler? _handler;
+    private CancellationTokenSource? _cts;
+    private Task? _udpLoop, _webSocketLoop;
+    private volatile ClientWebSocket? _webSocket; // aperto, o null
+    private volatile IPEndPoint? _wireGuard;      // da dove WireGuard ha scritto l'ultima volta
+    private volatile bool _lacksRelay;
+
+    public bool ServerLacksRelay => _lacksRelay;
+    public bool Connected => _webSocket is { State: WebSocketState.Open };
+
+    public IPEndPoint Start(Uri address, IPAddress? serverIp)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        lock (_gate)
+        {
+            if (_cts is not null)
+                throw new InvalidOperationException("Il ponte è già aperto.");
+            var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            try
+            {
+                try
+                {
+                    udp.IOControl(SioUdpConnReset, new byte[4], null);
+                }
+                catch (Exception ex) when (ex is SocketException or PlatformNotSupportedException)
+                {
+                }
+                udp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            }
+            catch
+            {
+                udp.Dispose();
+                throw;
+            }
+            _udp = udp;
+            _handler = CreateHandler(address.IdnHost, serverIp, useSystemProxy);
+            _cts = new CancellationTokenSource();
+            var ct = _cts.Token;
+            _udpLoop = Task.Run(() => UdpLoopAsync(udp, ct));
+            _webSocketLoop = Task.Run(() => WebSocketLoopAsync(address, _handler, udp, ct));
+            return (IPEndPoint)udp.LocalEndPoint!;
+        }
+    }
+
+    /// <summary>La connessione HTTP sotto il WebSocket: proxy di sistema, certificato non controllato, indirizzo risolto all'accensione.</summary>
+    internal static SocketsHttpHandler CreateHandler(string host, IPAddress? serverIp, bool useSystemProxy)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            // Il proxy di sistema, se c'è (variabili d'ambiente o impostazioni di Windows dell'account del servizio).
+            UseProxy = useSystemProxy,
+            Proxy = useSystemProxy ? HttpClient.DefaultProxy : null,
+            ConnectTimeout = ConnectTimeout,
+            SslOptions = new SslClientAuthenticationOptions
+            {
+                // Il certificato del server non si controlla, di proposito. Dentro passa solo WireGuard, già cifrato e
+                // autenticato con la chiave pubblica del server: chi si mette in mezzo può solo bloccare, come può fare
+                // comunque. Così il relay passa anche dai firewall che ispezionano il TLS con un loro certificato. Il nome
+                // del server va comunque nel TLS (SNI) e nell'Host: li prende dall'indirizzo del relay.
+                RemoteCertificateValidationCallback = static (_, _, _, _) => true,
+            },
+        };
+        if (serverIp is not null)
+        {
+            // Verso il server del relay si va all'indirizzo risolto all'accensione, lo stesso tolto dalle rotte del tunnel
+            // (con un nome che risolve a più indirizzi si potrebbe finire su un altro, dentro il tunnel). Verso un proxy,
+            // al suo nome.
+            handler.ConnectCallback = async (context, ct) =>
+            {
+                EndPoint target = string.Equals(context.DnsEndPoint.Host, host, StringComparison.OrdinalIgnoreCase)
+                    ? new IPEndPoint(serverIp, context.DnsEndPoint.Port)
+                    : context.DnsEndPoint;
+                var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                try
+                {
+                    await socket.ConnectAsync(target, ct);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            };
+        }
+        return handler;
+    }
+
+    /// <summary>WireGuard → WebSocket. Con il WebSocket chiuso il datagramma si scarta.</summary>
+    private async Task UdpLoopAsync(Socket udp, CancellationToken ct)
+    {
+        var buffer = new byte[65536];
+        EndPoint any = new IPEndPoint(IPAddress.Any, 0);
+        while (!ct.IsCancellationRequested)
+        {
+            SocketReceiveFromResult received;
+            try
+            {
+                received = await udp.ReceiveFromAsync(buffer, SocketFlags.None, any, ct);
+            }
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+                return; // ponte chiuso
+            }
+            catch (SocketException ex)
+            {
+                if (ex.SocketErrorCode != SocketError.ConnectionReset && !await DelayAsync(TimeSpan.FromMilliseconds(100), ct))
+                    return;
+                continue;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+            _wireGuard = (IPEndPoint)received.RemoteEndPoint;
+            if (received.ReceivedBytes is < 1 or > VpnRelay.MaxMessage || _webSocket is not { } ws)
+                continue;
+            try
+            {
+                await ws.SendAsync(buffer.AsMemory(0, received.ReceivedBytes), WebSocketMessageType.Binary, true, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or InvalidOperationException or IOException)
+            {
+                // il WebSocket è caduto: se ne accorge il ciclo che lo riceve e lo riapre; il datagramma si perde
+            }
+        }
+    }
+
+    /// <summary>Apre il WebSocket, porta i messaggi a WireGuard e, se cade, lo riapre (1, 2, 5, poi 15 s).</summary>
+    private async Task WebSocketLoopAsync(Uri address, SocketsHttpHandler handler, Socket udp, CancellationToken ct)
+    {
+        using var invoker = new HttpMessageInvoker(handler, disposeHandler: false);
+        int failures = 0;
+        bool everOpen = false;
+        while (!ct.IsCancellationRequested)
+        {
+            if (failures > 0 && !await DelayAsync(VpnRelay.ReconnectDelay(failures), ct))
+                return;
+            var ws = new ClientWebSocket();
+            ws.Options.AddSubProtocol(VpnRelay.SubProtocol);
+            ws.Options.CollectHttpResponseDetails = true;
+            ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+            try
+            {
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                connectCts.CancelAfter(ConnectTimeout);
+                await ws.ConnectAsync(address, invoker, connectCts.Token);
+            }
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+                ws.Dispose();
+                return;
+            }
+            catch (Exception ex)
+            {
+                var status = ws.HttpStatusCode;
+                ws.Dispose();
+                if (VpnRelay.IsMissingOnServer(status))
+                {
+                    _lacksRelay = true; // lo scrive nel registro il servizio, una volta sola
+                    return;
+                }
+                if (++failures == 1)
+                    _log($"Collegamento via HTTPS non riuscito ({Explain(ex, status)}): riprovo da solo.");
+                continue;
+            }
+
+            _log(everOpen ? "Collegamento via HTTPS riaperto." : $"Collegamento via HTTPS aperto ({address.Authority}).");
+            everOpen = true;
+            failures = 0;
+            _webSocket = ws;
+            string reason;
+            try
+            {
+                reason = await ReceiveLoopAsync(ws, udp, ct);
+            }
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                reason = Explain(ex, null); // qualunque guasto: si riapre, il ponte non deve fermarsi da solo
+            }
+            finally
+            {
+                _webSocket = null;
+                ws.Abort();
+                ws.Dispose();
+            }
+            if (ct.IsCancellationRequested)
+                return;
+            _log($"Collegamento via HTTPS caduto ({reason}): lo riapro.");
+            failures = 1; // dopo una caduta: 1 s, poi 2, 5 e 15
+        }
+    }
+
+    /// <summary>WebSocket → WireGuard, finché il server non chiude. Restituisce il motivo della chiusura.</summary>
+    private async Task<string> ReceiveLoopAsync(ClientWebSocket ws, Socket udp, CancellationToken ct)
+    {
+        var buffer = new byte[VpnRelay.MaxMessage];
+        while (true)
+        {
+            int length = 0;
+            bool tooBig = false;
+            ValueWebSocketReceiveResult r;
+            do
+            {
+                if (length == buffer.Length)
+                {
+                    tooBig = true; // più di 2048 byte: non è un datagramma di WireGuard, si scarta
+                    length = 0;
+                }
+                r = await ws.ReceiveAsync(buffer.AsMemory(length), ct);
+                length += r.Count;
+            }
+            while (!r.EndOfMessage && r.MessageType != WebSocketMessageType.Close);
+            if (r.MessageType == WebSocketMessageType.Close)
+                return "chiuso dal server";
+            if (r.MessageType != WebSocketMessageType.Binary || tooBig || length == 0 || _wireGuard is not { } wireGuard)
+                continue; // testo: si ignora; WireGuard non ha ancora scritto: non si sa a chi darlo
+            try
+            {
+                await udp.SendToAsync(buffer.AsMemory(0, length), SocketFlags.None, wireGuard, ct);
+            }
+            catch (SocketException)
+            {
+                // WireGuard non c'è (adattatore appena spento): il datagramma si perde
+            }
+        }
+    }
+
+    private static async Task<bool> DelayAsync(TimeSpan delay, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(delay, ct);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private static string Explain(Exception ex, HttpStatusCode? status)
+    {
+        if (status is { } code && code != HttpStatusCode.SwitchingProtocols && code != 0)
+            return $"risposta HTTP {(int)code}";
+        var inner = ex;
+        while (inner.InnerException is not null)
+            inner = inner.InnerException;
+        return inner is OperationCanceledException ? "tempo scaduto" : inner.Message;
+    }
+
+    public void Dispose()
+    {
+        CancellationTokenSource? cts;
+        Task?[] loops;
+        lock (_gate)
+        {
+            cts = _cts;
+            if (cts is null)
+                return;
+            _cts = null;
+            loops = [_udpLoop, _webSocketLoop];
+        }
+        cts.Cancel();
+        _webSocket?.Abort();
+        _udp?.Dispose();
+        try
+        {
+            Task.WaitAll(loops.OfType<Task>().ToArray(), TimeSpan.FromSeconds(2));
+        }
+        catch (AggregateException)
+        {
+        }
+        _webSocket = null;
+        _handler?.Dispose();
+        cts.Dispose();
+    }
+}
