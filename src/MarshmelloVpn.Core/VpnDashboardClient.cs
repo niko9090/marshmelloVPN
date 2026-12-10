@@ -10,6 +10,10 @@ namespace MarshmelloVpn.Core;
 public sealed record VpnDashboardDevice(string Name, string Address, bool Connected, DateTimeOffset? LastContact,
     string? DeviceId = null, string? Owner = null);
 
+/// <summary>La risposta di <c>GET v1/vpn/overview</c>: i PC e l'indirizzo del server nella sua rete, se il server lo pubblica.</summary>
+/// <param name="LanEndpoint">IP:porta del server nella sua LAN adesso (vuoto con un server che non lo pubblica).</param>
+public sealed record VpnDashboardOverview(IReadOnlyList<VpnDashboardDevice> Devices, string LanEndpoint = "");
+
 /// <summary>
 /// Plancia VPN: legge l'elenco dei PC da <c>GET v1/vpn/overview</c> di rdpm-sync con il token dell'account.
 /// Nessuna interfaccia qui (codice portato da RdpManager, che lo usa per la sua Plancia).
@@ -28,6 +32,10 @@ public sealed class VpnDashboardClient : IDisposable
     /// <exception cref="SyncServerException">401 (<c>unauthorized</c>), 503 <c>vpn_disabled</c> o altro errore del server.</exception>
     /// <exception cref="SyncUnreachableException">Il server non risponde.</exception>
     public async Task<IReadOnlyList<VpnDashboardDevice>> GetDevicesAsync(string token, CancellationToken ct = default)
+        => (await GetOverviewAsync(token, ct)).Devices;
+
+    /// <summary>L'elenco dei PC con, in più, l'indirizzo del server nella sua rete (<see cref="VpnServerLan"/>). Stessi errori di <see cref="GetDevicesAsync"/>.</summary>
+    public async Task<VpnDashboardOverview> GetOverviewAsync(string token, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, "v1/vpn/overview");
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -117,7 +125,7 @@ public sealed class VpnDashboardClient : IDisposable
         return new SyncServerException(status, code, message);
     }
 
-    private static IReadOnlyList<VpnDashboardDevice> Parse(string raw, HttpStatusCode status)
+    private static VpnDashboardOverview Parse(string raw, HttpStatusCode status)
     {
         try
         {
@@ -135,7 +143,7 @@ public sealed class VpnDashboardClient : IDisposable
                     OptionalString(d, "deviceId"),
                     OptionalString(d, "owner")));
             }
-            return list;
+            return new VpnDashboardOverview(list, VpnServerLan.Normalize(OptionalString(root, "lanEndpoint")));
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
         {

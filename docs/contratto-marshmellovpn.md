@@ -29,6 +29,10 @@ di quel repository. marshmelloVPN usa solo questa parte:
   `SHA256("rdpm-sync/v1/salt/" + utente minuscolo)`) e HKDF (`info = "rdpm-sync/v1/auth"`): vedi
   `src/MarshmelloVpn.Core/SyncCrypto.cs` e la sezione 2 del contratto del server (vettori di prova). La password non lascia il PC.
 - `lanEndpoint` è facoltativo (server che lo pubblicano): il client lo usa quando il PC è nella LAN del server.
+  Lo stesso campo `lanEndpoint` è anche nella risposta di `GET /v1/vpn/overview` (Bearer; l'elenco dei PC che l'icona
+  legge ogni minuto, `VpnDashboardClient.GetOverviewAsync`): è l'indirizzo che il server ha **adesso**, e vale più di
+  quello salvato nel profilo alla registrazione. Se il server trasloca su un'altra macchina della stessa rete basta
+  cambiare `RDPM_VPN_LAN_ENDPOINT` sul server: i PC già registrati lo seguono da soli (file `endpoint-lan.txt`, più sotto).
 - **Collegamento via HTTPS** (relay, rdpm-sync 1.3.0 o più nuovo): WebSocket `wss://<host>:<porta>/v1/vpn/relay`
   (`/v1/vpn/relay`, stesso host e porta pubblica del server) con il sottoprotocollo `marshmellovpn-relay.1`; un messaggio
   binario = un datagramma di WireGuard (1-2048 byte), i messaggi di testo si ignorano. Nessun account: WireGuard autentica
@@ -107,6 +111,7 @@ Questi nomi non cambiano dalla 1.x (quando il client stava nel repository RdpMan
 | Chiave di disinstallazione | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{3B1E6C52-8A4D-4F0B-9D27-5C61A7E0F4B9}_is1` (vista a 64 bit), con `InstallLocation` (cartella, con la barra finale) e `DisplayVersion` (per esempio `2.0.0`) |
 | Profilo del tunnel | `%ProgramData%\RdpManagerVPN\vpn.conf`, leggibile **solo** da SYSTEM e amministratori (contiene la chiave privata). Formato .conf di WireGuard; nella sezione `[Peer]` anche le chiavi facoltative `LanEndpoint` (IP:porta del server nella sua LAN) e `Relay` (`wss://…` del collegamento via HTTPS; se manca o non è valido: `wss://<host dell'endpoint>:8443/v1/vpn/relay`. Un `Relay` sbagliato non rende mai invalido il profilo: si ignora, con un avviso nel registro del servizio) |
 | Impostazioni | `%ProgramData%\RdpManagerVPN\impostazioni.json` (`AvviaConWindows`, `RiconnettiDaSolo`, `UscitaDaCasa`, `SempreViaHttps`: «Collegamento sempre via HTTPS» invece di automatico) |
+| Indirizzo del server nella sua rete | `%ProgramData%\RdpManagerVPN\endpoint-lan.txt`: una riga `IP:porta` (IPv4), quella che il server pubblica adesso in `lanEndpoint`. Lo scrive l'icona quando legge l'elenco dei PC (solo se cambia; lo toglie se il server non lo pubblica più) e lo legge il servizio: vale al posto del `LanEndpoint` di `vpn.conf`, che non si riscrive. Se cambia mentre il tunnel è acceso e il PC è nella rete del server, il servizio riaccende il tunnel con l'indirizzo nuovo. Assente, illeggibile o non valido: vale `vpn.conf`. Un valore sbagliato non è un rischio: WireGuard riconosce il server dalla chiave, e se lì non risponde nessuno dopo 20 secondi si passa all'endpoint pubblico |
 | Registro del servizio | `%ProgramData%\RdpManagerVPN\servizio.log`; oltre 5 MB diventa `servizio.log.1` (il vecchio si sovrascrive) e si riparte da un file nuovo |
 | Avvio dell'icona | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`, valore `RdpManagerVPN` = `"...\RdpManagerVpn.exe" --avvio-automatico` |
 | Adattatore di rete | `RdpManagerVPN` (wireguard-nt) |

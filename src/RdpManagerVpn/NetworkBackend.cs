@@ -95,13 +95,15 @@ internal sealed class NetworkBackend
 
     public async Task<IReadOnlyList<VpnDashboardDevice>> GetDevicesAsync(CancellationToken ct = default)
     {
-        var devices = await CallAsync(async (token, c) =>
+        var overview = await CallAsync(async (token, c) =>
         {
             using var client = new VpnDashboardClient(Account.ServerUrl, _handler);
-            return await client.GetDevicesAsync(token, c);
+            return await client.GetOverviewAsync(token, c);
         }, ct);
+        var devices = overview.Devices;
         var rows = VpnDashboardModel.FromDevices(devices, DateTimeOffset.UtcNow).Rows;
         _deviceName = PlanciaModel.DeviceName(rows, MyAddress, Environment.MachineName);
+        ServerLanLoaded?.Invoke(overview.LanEndpoint);
         DevicesLoaded?.Invoke(devices);
         return devices;
     }
@@ -128,6 +130,12 @@ internal sealed class NetworkBackend
             return true;
         }, ct);
     }
+
+    /// <summary>
+    /// Con l'elenco dei PC il server ha detto il suo indirizzo nella sua rete (IP:porta; vuoto se non lo pubblica): l'icona
+    /// lo passa al servizio, che così segue un server che ha cambiato macchina (<see cref="VpnServerLan"/>).
+    /// </summary>
+    public event Action<string>? ServerLanLoaded;
 
     /// <summary>L'elenco dei PC è stato appena letto (dalla plancia o dall'occhiata dell'icona).</summary>
     public event Action<IReadOnlyList<VpnDashboardDevice>>? DevicesLoaded;

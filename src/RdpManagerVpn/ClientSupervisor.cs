@@ -52,13 +52,18 @@ public static class ServicePolicy
 /// I gateway IPv4 del PC, che con gli indirizzi dicono su che rete è (predefinito <see cref="VpnEndpointChoice.LocalGateways"/>;
 /// con <paramref name="localAddresses"/> finto e senza questo, nessun gateway).
 /// </param>
+/// <param name="serverLanEndpoint">
+/// L'indirizzo che il server pubblica adesso per la sua rete (IP:porta, vuoto se non si sa: <see cref="VpnServerLan"/>).
+/// Vale più del <c>LanEndpoint</c> salvato nel profilo: se il server trasloca su un'altra macchina il tunnel lo segue.
+/// </param>
 public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileResult> loadProfile,
     Func<ClientSettings> loadSettings, Func<DateTime> now, Action<string> log,
     Func<IReadOnlyList<System.Net.IPAddress>>? localAddresses = null,
     Func<CancellationToken, Task<bool>>? internetCheck = null,
     Func<IVpnRelayBridge>? relayBridge = null,
     Func<Uri, CancellationToken, Task<VpnRelayRoute>>? relayRoute = null,
-    Func<IReadOnlyList<System.Net.IPAddress>>? localGateways = null)
+    Func<IReadOnlyList<System.Net.IPAddress>>? localGateways = null,
+    Func<string>? serverLanEndpoint = null)
 {
     /// <summary>Tentativi della prova di Internet con l'uscita accesa, prima di spegnerla da sola.</summary>
     public const int ExitProbeAttempts = 3;
@@ -129,6 +134,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private NetworkView _networkAtMissing = NetworkView.None; // la rete all'accensione del tentativo che ha avuto la risposta «senza relay»
     private bool _alwaysRelayApplied;   // il tunnel acceso segue «sempre via HTTPS»
     private string? _invalidRelayWarned; // chiave Relay non valida già scritta nel registro (una volta per valore)
+    private string? _serverLanLogged;    // indirizzo pubblicato dal server già scritto nel registro (una volta per valore)
     private IVpnRelayBridge? _bridge;
     private DateTime _nextAttemptUtc = DateTime.MinValue;
 
@@ -234,6 +240,24 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         return !network.IsEmpty && !network.Shares(_networkAtMissing) ? "la rete è cambiata" : null;
     }
 
+    /// <summary>
+    /// L'indirizzo che il server pubblica adesso per la sua rete, ripulito; vuoto se non si sa (allora vale il profilo).
+    /// Mai un'eccezione: è un aiuto, non deve fermare il servizio.
+    /// </summary>
+    private string PublishedServerLan()
+    {
+        if (serverLanEndpoint is null)
+            return "";
+        try
+        {
+            return VpnServerLan.Normalize(serverLanEndpoint());
+        }
+        catch (Exception)
+        {
+            return "";
+        }
+    }
+
     /// <summary>Si sceglie di nuovo il modo dal primo, con un giro nuovo (tempi normali).</summary>
     private void ChooseAgain()
     {
@@ -300,6 +324,23 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         }
         bool viaHttps = _path == VpnPath.Relay;
         LastStatus = runner.ReadStatus() is { } read ? read with { StartedUtc = _startedUtc, ViaHttps = viaHttps } : null;
+        if (settings.RiconnettiDaSolo && PublishedServerLan() is { Length: > 0 } published && published != _lanEndpoint)
+        {
+            // Il server ha cambiato indirizzo nella sua rete (trasloco su un'altra macchina). Se il PC è in quella rete, o
+            // stava usando l'indirizzo vecchio, si riaccende subito con quello nuovo: altrimenti resterebbe sul giro largo
+            // dall'indirizzo pubblico (o, senza hairpin sul router, fuori dalla VPN). Fuori casa non si tocca il tunnel:
+            // l'indirizzo nuovo vale dalla prossima accensione.
+            bool lanHere = VpnEndpointChoice.OnServerLan(published, ReadNetwork().Local);
+            if (lanHere || _lanSeen || _path == VpnPath.Lan)
+            {
+                log($"Il server ha un nuovo indirizzo nella sua rete ({published}): riaccendo il tunnel{(lanHere ? " con l'endpoint LAN" : "")}.");
+                ChooseAgain();
+                StopTunnel(t);
+                return true;
+            }
+            _lanEndpoint = published;
+            _hasLan = true;
+        }
         if (settings.RiconnettiDaSolo && NetworkChanged(t, out bool lanNow) && t - _lastNetworkRestartUtc >= NetworkRestartMinInterval)
         {
             _lastNetworkRestartUtc = t; // con indirizzi che cambiano di continuo, al più una riaccensione al minuto
@@ -408,6 +449,18 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         try
         {
             var cfg = profile.Config!;
+            if (PublishedServerLan() is { Length: > 0 } serverLan && serverLan != cfg.LanEndpoint)
+            {
+                // il server dice un indirizzo diverso da quello salvato nel profilo: vale il suo (il profilo non si riscrive)
+                if (_serverLanLogged != serverLan)
+                {
+                    _serverLanLogged = serverLan;
+                    log(cfg.LanEndpoint.Length > 0
+                        ? $"Indirizzo del server nella sua rete: uso {serverLan}, quello che il server pubblica adesso (nel profilo c'è {cfg.LanEndpoint})."
+                        : $"Indirizzo del server nella sua rete: uso {serverLan}, quello che il server pubblica adesso.");
+                }
+                cfg = cfg with { LanEndpoint = serverLan };
+            }
             var network = ReadNetwork();
             _hasLan = cfg.LanEndpoint.Length > 0;
             _lanEndpoint = cfg.LanEndpoint;

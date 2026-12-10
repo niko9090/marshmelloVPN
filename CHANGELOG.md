@@ -1,5 +1,21 @@
 # Novità di marshmelloVPN
 
+## 2.4.1
+
+**Il server cambia macchina: i PC lo seguono da soli**
+- Quando il server della VPN trasloca su un'altra macchina della stessa rete (per esempio da `192.168.1.199` a
+  `192.168.1.170`), i PC di casa restavano con l'indirizzo vecchio salvato nel profilo: lo chiedevano al server una volta
+  sola, alla registrazione. Continuavano a funzionare facendo il giro dall'indirizzo pubblico, ma solo dopo 20 secondi
+  di attesa sul vecchio indirizzo a ogni accensione, e bisognava correggere `vpn.conf` a mano su ogni PC.
+- Ora l'icona, ogni volta che legge l'elenco dei PC (ogni minuto), riceve dal server l'indirizzo che ha adesso nella sua
+  rete e lo passa al servizio (`endpoint-lan.txt` nella cartella dei dati). Il servizio usa quello al posto dell'indirizzo
+  del profilo; se cambia mentre la VPN è accesa e il PC è in casa, la riaccende subito con l'indirizzo nuovo (qualche
+  secondo). Il registro dice «Il server ha un nuovo indirizzo nella sua rete (…): riaccendo il tunnel con l'endpoint LAN.»
+- Sul server basta cambiare `RDPM_VPN_LAN_ENDPOINT`: sui PC non c'è niente da fare, né adesso né al prossimo trasloco. Il
+  profilo con la chiave non si riscrive. Fuori casa il tunnel che funziona non si tocca: l'indirizzo nuovo vale al rientro.
+- Serve che sul PC ci sia un account (quello di RdpManager o quello di marshmelloVPN) e che l'icona sia partita almeno una
+  volta dopo il trasloco: l'indirizzo resta poi salvato anche a icona chiusa.
+
 ## 2.4.0
 
 **Collegamento di riserva via HTTPS**

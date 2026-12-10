@@ -5,8 +5,9 @@ namespace RdpManagerVpn;
 
 /// <summary>
 /// L'occhiata dell'icona alla rete (ogni minuto, anche a plancia chiusa, e ogni volta che la plancia aggiorna l'elenco):
-/// avvisa quando un PC seguito si accende o si spegne, scrive i nomi dei PC per il file hosts (pc-fisso.vpn) e impara
-/// dai PC accesi come accenderli quando saranno spenti (indirizzi fisici e reti locali).
+/// avvisa quando un PC seguito si accende o si spegne, scrive i nomi dei PC per il file hosts (pc-fisso.vpn), passa al
+/// servizio l'indirizzo che il server ha adesso nella sua rete e impara dai PC accesi come accenderli quando saranno
+/// spenti (indirizzi fisici e reti locali).
 /// </summary>
 internal sealed class NetworkWatcher
 {
@@ -15,20 +16,25 @@ internal sealed class NetworkWatcher
 
     private readonly NetworkBackend _net;
     private readonly string _namesPath;
+    private readonly string _serverLanPath;
     private readonly PresenceWatcher _presence = new();
     private readonly Func<string, Task<PeerInfo?>> _askInfo;
     private string? _namesWritten;
     private int _learning;
     private DateTime _lastLoadUtc = DateTime.MinValue;
 
-    public NetworkWatcher(NetworkBackend net, string namesPath, string userFolder, Func<string, Task<PeerInfo?>>? askInfo = null)
+    /// <param name="serverLanPath">Dove scrivere l'indirizzo del server nella sua rete (predefinito: accanto a nomi.txt).</param>
+    public NetworkWatcher(NetworkBackend net, string namesPath, string userFolder, Func<string, Task<PeerInfo?>>? askInfo = null,
+        string? serverLanPath = null)
     {
         _net = net;
         _namesPath = namesPath;
+        _serverLanPath = serverLanPath ?? Path.Combine(Path.GetDirectoryName(namesPath)!, VpnServerLan.FileName);
         Follow = new FollowList(Path.Combine(userFolder, FollowList.FileName));
         Known = new KnownPeers(Path.Combine(userFolder, "pc-conosciuti.json"));
         _askInfo = askInfo ?? (async address => (await PeerClient.InfoAsync(address))?.Info);
         _net.DevicesLoaded += Process;
+        _net.ServerLanLoaded += ProcessServerLan;
     }
 
     public FollowList Follow { get; }
@@ -65,6 +71,22 @@ internal sealed class NetworkWatcher
         if (changes.Count > 0)
             PresenceChanged?.Invoke(changes);
         _ = LearnAsync(rows);
+    }
+
+    /// <summary>
+    /// endpoint-lan.txt per il servizio: l'indirizzo che il server pubblica adesso per la sua rete. Riscritto solo se
+    /// cambia; se il server non lo pubblica più il file si toglie (torna a valere il profilo).
+    /// </summary>
+    internal void ProcessServerLan(string published)
+    {
+        try
+        {
+            VpnServerLan.Write(_serverLanPath, published);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // un altro utente lo sta scrivendo nello stesso momento: si riprova al prossimo giro
+        }
     }
 
     /// <summary>nomi.txt per il servizio (che li mette nel file hosts come nome.vpn); riscritto solo se cambia.</summary>

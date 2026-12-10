@@ -14,6 +14,8 @@ public static class ClientPaths
     public static string Log(string programData) => Path.Combine(DataDirectory(programData), "servizio.log");
     /// <summary>I nomi dei PC della VPN scritti dall'icona per il file hosts (vedi <see cref="MarshmelloVpn.Core.VpnHostNames"/>).</summary>
     public static string Names(string programData) => Path.Combine(DataDirectory(programData), MarshmelloVpn.Core.VpnHostNames.FileName);
+    /// <summary>L'indirizzo del server nella sua rete come lo pubblica il server adesso, scritto dall'icona (vedi <see cref="MarshmelloVpn.Core.VpnServerLan"/>).</summary>
+    public static string ServerLan(string programData) => Path.Combine(DataDirectory(programData), MarshmelloVpn.Core.VpnServerLan.FileName);
 
     /// <summary>Dove cercare il profilo, in ordine: accanto all'exe, poi in %ProgramData%\RdpManagerVPN.</summary>
     public static IReadOnlyList<string> ProfileCandidates(string exeDirectory, string programData)
