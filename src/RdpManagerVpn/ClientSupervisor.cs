@@ -36,6 +36,63 @@ public static class ServicePolicy
 }
 
 /// <summary>
+/// Il traffico di prova nel tunnel: dopo il primo handshake di un modo il servizio manda qualche pacchetto verso un indirizzo
+/// della VPN e guarda se torna qualcosa (vedi <see cref="ClientSupervisor.TrafficCheckTimeout"/>).
+/// </summary>
+public static class TunnelTraffic
+{
+    /// <summary>
+    /// L'indirizzo a cui mandare i pacchetti di prova: il server della VPN (<see cref="VpnDefaults.ServerAddress"/>) o il
+    /// primo indirizzo della rete del PC, purché stia nelle reti del tunnel e non sia il PC stesso. Null se non si trova:
+    /// allora la verifica non si fa. Non serve che l'indirizzo risponda al ping: a ogni pacchetto dati ricevuto il server
+    /// WireGuard rimanda almeno un pacchetto vuoto entro 10 secondi.
+    /// </summary>
+    public static System.Net.IPAddress? ProbeTarget(WireGuardConfig cfg)
+    {
+        if (!WireGuardConfig.TryParseCidr(cfg.Address, out var mine, out _) || !System.Net.IPAddress.TryParse(mine, out var own))
+            return null;
+        var b = own.GetAddressBytes();
+        var candidates = new List<System.Net.IPAddress>();
+        if (System.Net.IPAddress.TryParse(VpnDefaults.ServerAddress, out var server))
+            candidates.Add(server);
+        candidates.Add(new System.Net.IPAddress([b[0], b[1], b[2], 1]));
+        candidates.Add(new System.Net.IPAddress([b[0], b[1], b[2], 2]));
+        var allowed = cfg.AllowedIPs.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        return candidates.FirstOrDefault(c => !c.Equals(own) && allowed.Any(a => Contains(a, c)));
+    }
+
+    /// <summary>Vero se l'IPv4 sta nella rete scritta in CIDR.</summary>
+    private static bool Contains(string cidr, System.Net.IPAddress address)
+    {
+        if (!WireGuardConfig.TryParseCidr(cidr, out var net, out int prefix) || !System.Net.IPAddress.TryParse(net, out var network))
+            return false;
+        uint n = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(network.GetAddressBytes());
+        uint a = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(address.GetAddressBytes());
+        uint mask = prefix == 0 ? 0 : uint.MaxValue << (32 - prefix);
+        return (n & mask) == (a & mask);
+    }
+
+    /// <summary>
+    /// Manda un ping nel tunnel senza aspettarlo: conta che il pacchetto parta, non la risposta (la legge il servizio dai
+    /// byte ricevuti dal tunnel). Mai un'eccezione.
+    /// </summary>
+    public static void SendProbe(System.Net.IPAddress target)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var ping = new System.Net.NetworkInformation.Ping();
+                await ping.SendPingAsync(target, 1500);
+            }
+            catch (Exception)
+            {
+            }
+        });
+    }
+}
+
+/// <summary>
 /// Il ciclo del servizio, un passo alla volta (<see cref="Tick"/> ogni due secondi): accende il tunnel, ne rilegge lo stato
 /// e, se «Riconnetti da solo» è attivo, lo ricrea quando cade o quando l'accensione fallisce (rete non ancora pronta all'avvio).
 /// Senza handshake prova un modo dopo l'altro (<see cref="VpnEndpointChoice.Order"/>): endpoint pubblico, endpoint LAN e,
@@ -56,6 +113,11 @@ public static class ServicePolicy
 /// L'indirizzo che il server pubblica adesso per la sua rete (IP:porta, vuoto se non si sa: <see cref="VpnServerLan"/>).
 /// Vale più del <c>LanEndpoint</c> salvato nel profilo: se il server trasloca su un'altra macchina il tunnel lo segue.
 /// </param>
+/// <param name="tunnelProbe">
+/// Manda un pacchetto dati nel tunnel verso l'indirizzo dato, senza aspettare la risposta (nel servizio
+/// <see cref="TunnelTraffic.SendProbe"/>). Con questo, dopo il primo handshake di un modo si controlla che dal tunnel torni
+/// traffico (<see cref="TrafficCheckTimeout"/>). Null = nessun controllo: al modo basta l'handshake, come fino alla 2.4.1.
+/// </param>
 public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileResult> loadProfile,
     Func<ClientSettings> loadSettings, Func<DateTime> now, Action<string> log,
     Func<IReadOnlyList<System.Net.IPAddress>>? localAddresses = null,
@@ -63,7 +125,8 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     Func<IVpnRelayBridge>? relayBridge = null,
     Func<Uri, CancellationToken, Task<VpnRelayRoute>>? relayRoute = null,
     Func<IReadOnlyList<System.Net.IPAddress>>? localGateways = null,
-    Func<string>? serverLanEndpoint = null)
+    Func<string>? serverLanEndpoint = null,
+    Action<System.Net.IPAddress>? tunnelProbe = null)
 {
     /// <summary>Tentativi della prova di Internet con l'uscita accesa, prima di spegnerla da sola.</summary>
     public const int ExitProbeAttempts = 3;
@@ -95,6 +158,23 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
 
     /// <summary>Dopo un giro completo dei modi senza nessun handshake il primo tentativo del giro dopo dura questo tempo in più.</summary>
     public static readonly TimeSpan FullCyclePause = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Un modo non ancora «conosciuto» ha fatto l'handshake: il servizio manda pacchetti di prova nel tunnel e, se entro
+    /// questo tempo non torna nemmeno un byte mentre ne sono partiti almeno <see cref="TrafficCheckMinSent"/>, il modo non
+    /// funziona e si prova quello dopo. Certe reti lasciano passare solo il primo scambio di WireGuard in UDP (la risposta
+    /// del server arriva, tutto il resto si perde): senza questo controllo il tunnel restava «collegato» ma muto, si
+    /// riaccendeva ogni 5 minuti sempre nello stesso modo e non arrivava mai al collegamento via HTTPS. Dopo un giro
+    /// completo a vuoto il tempo è più lungo di <see cref="FullCyclePause"/>, come per i tentativi senza handshake.
+    /// </summary>
+    public static readonly TimeSpan TrafficCheckTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// Byte che devono essere partiti nel tunnel dopo l'handshake per poter dire che non torna niente: più dei pacchetti
+    /// vuoti che WireGuard manda da solo (32 byte l'uno). Se i pacchetti di prova non partono (ping bloccato sul PC) non si
+    /// può giudicare: vale l'handshake, come prima.
+    /// </summary>
+    public const ulong TrafficCheckMinSent = 200;
 
     private readonly Func<CancellationToken, Task<bool>> _internetCheck = internetCheck
         ?? (ct => VpnExit.InternetRespondsAsync(TimeSpan.FromSeconds(4), ct));
@@ -137,6 +217,10 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private string? _serverLanLogged;    // indirizzo pubblicato dal server già scritto nel registro (una volta per valore)
     private IVpnRelayBridge? _bridge;
     private DateTime _nextAttemptUtc = DateTime.MinValue;
+    private System.Net.IPAddress? _probeTarget; // a chi vanno i pacchetti di prova nel tunnel acceso (null = nessun controllo)
+    private bool _trafficChecked;       // controllo finito per il tunnel acceso: torna traffico, o non si può giudicare
+    private DateTime? _trafficSinceUtc; // quando si è visto il primo handshake del tunnel acceso: da qui si aspetta il traffico
+    private ulong _rxAtHandshake, _txAtHandshake; // byte ricevuti e inviati in quel momento
 
     public VpnStatus? LastStatus { get; private set; }
     public bool Connected => runner.IsRunning;
@@ -357,6 +441,42 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             StopTunnel(t);
             return true;
         }
+        if (LastStatus is { LastHandshakeUtc: not null } seen && !_pathKnown && !_trafficChecked && _probeTarget is { } target
+            && _order.Count > 1 && settings.RiconnettiDaSolo && _path is { } current)
+        {
+            // Il primo handshake non basta a dire che il modo funziona: certe reti lasciano passare solo il primo scambio in
+            // UDP e poi più niente. Si mandano pacchetti di prova nel tunnel e si guarda se torna qualcosa (la risposta al
+            // ping o, se il server non risponde al ping, il pacchetto vuoto che WireGuard rimanda entro 10 s). Prima di
+            // questo non si prova l'uscita da casa: la prova di Internet fallirebbe per colpa del modo, non del server.
+            if (_trafficSinceUtc is null)
+            {
+                _trafficSinceUtc = t;
+                _rxAtHandshake = seen.RxBytes;
+                _txAtHandshake = seen.TxBytes;
+            }
+            if (seen.RxBytes > _rxAtHandshake)
+                _trafficChecked = true;
+            else if (t - _trafficSinceUtc.Value <= TrafficCheckTimeout + (_slowAttempt ? FullCyclePause : TimeSpan.Zero))
+            {
+                try
+                {
+                    tunnelProbe!(target);
+                }
+                catch (Exception)
+                {
+                    // è un aiuto: se non parte, alla fine del tempo i byte inviati dicono che non si può giudicare
+                }
+                LastStatus = seen with { Exit = ExitState(settings) };
+                return true;
+            }
+            else if (seen.TxBytes < _txAtHandshake || seen.TxBytes - _txAtHandshake < TrafficCheckMinSent)
+                _trafficChecked = true; // i pacchetti di prova non sono partiti: non si può giudicare, vale l'handshake
+            else
+            {
+                NextPath(t, current, "Il server ha risposto all'inizio del collegamento ma dal tunnel non torna niente");
+                return true;
+            }
+        }
         if (_exitWithheld && WantsExit(settings) && CheckWithheldExit(t))
             return true;
         if (_exitApplied && !_exitVerified && LastStatus?.LastHandshakeUtc is not null && CheckExit(t))
@@ -406,23 +526,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             // handshake di NeedsReconnect (il tentativo dopo un giro a vuoto dura più di quella)
             if (t - _startedUtc <= VpnEndpointChoice.AttemptTimeout(path) + (_slowAttempt ? FullCyclePause : TimeSpan.Zero))
                 return true;
-            var next = VpnEndpointChoice.Next(_order, path);
-            // un giro completo senza nessun handshake (server spento, Internet assente): il tentativo dopo resta acceso 2
-            // minuti in più, così l'adattatore non si ricrea ogni 20-30 s e il registro non si riempie. WireGuard intanto
-            // riprova l'handshake da solo: se il server torna si collega subito
-            _slowAttempt = ++_failedAttempts >= _order.Count;
-            if (_slowAttempt)
-                _failedAttempts = 0;
-            var how = next switch
-            {
-                VpnPath.Relay => "provo il collegamento via HTTPS",
-                VpnPath.Lan => "provo l'endpoint LAN",
-                _ => "provo l'endpoint pubblico",
-            };
-            log(_slowAttempt ? $"Nessun contatto col server in nessun modo: {how} e aspetto 2 minuti prima di continuare il giro."
-                : $"Nessun contatto col server: {how}.");
-            _path = next;
-            StopTunnel(t);
+            NextPath(t, path, "Nessun contatto col server");
             return true;
         }
         if (ServicePolicy.NeedsReconnect(settings, LastStatus, _startedUtc, t))
@@ -432,6 +536,31 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             StopTunnel(t);
         }
         return true;
+    }
+
+    /// <summary>
+    /// Il tentativo col modo <paramref name="path"/> è andato a vuoto (<paramref name="why"/>: nessun handshake, o handshake
+    /// senza traffico di ritorno): si spegne il tunnel e si passa al modo dopo.
+    /// </summary>
+    private void NextPath(DateTime t, VpnPath path, string why)
+    {
+        var next = VpnEndpointChoice.Next(_order, path);
+        // un giro completo a vuoto (server spento, Internet assente): il tentativo dopo resta acceso 2 minuti in più, così
+        // l'adattatore non si ricrea ogni 20-30 s e il registro non si riempie. WireGuard intanto riprova l'handshake da
+        // solo: se il server torna si collega subito
+        _slowAttempt = ++_failedAttempts >= _order.Count;
+        if (_slowAttempt)
+            _failedAttempts = 0;
+        var how = next switch
+        {
+            VpnPath.Relay => "provo il collegamento via HTTPS",
+            VpnPath.Lan => "provo l'endpoint LAN",
+            _ => "provo l'endpoint pubblico",
+        };
+        log(_slowAttempt ? $"{why} in nessun modo: {how} e aspetto 2 minuti prima di continuare il giro."
+            : $"{why}: {how}.");
+        _path = next;
+        StopTunnel(t);
     }
 
     /// <summary>Accende il tunnel col modo da provare (e, col relay, il ponte). False se il servizio deve arrendersi.</summary>
@@ -519,6 +648,9 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             // connessione del relay ci entrerebbe
             runner.Start(VpnExit.Apply(VpnEndpointChoice.Apply(cfg, _path.Value, relayPort), exit), ClientPaths.AdapterName, outsideTunnel);
             _startedUtc = t;
+            _probeTarget = tunnelProbe is null ? null : TunnelTraffic.ProbeTarget(cfg);
+            _trafficChecked = false;
+            _trafficSinceUtc = null;
             if (!exit)
                 _exitSinceUtc = null;
             else
