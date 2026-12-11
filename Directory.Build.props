@@ -4,7 +4,7 @@
     Vale per tutti i progetti (client, Core, Tunnel, prove); l'installer la legge da qui (build.ps1).
   -->
   <PropertyGroup>
-    <Version>2.4.1</Version>
+    <Version>2.4.2</Version>
     <AssemblyVersion>$(Version).0</AssemblyVersion>
     <FileVersion>$(Version).0</FileVersion>
     <!-- Versione del prodotto pulita ("2.0.0"), senza l'hash del commit aggiunto dall'SDK. -->
