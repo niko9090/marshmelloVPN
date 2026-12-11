@@ -36,6 +36,8 @@ public sealed class TrafficoNelTunnelTests
         public ulong Tx, Rx;
         public DateTime? FirstProbe;
         private DateTime? _lastHandshake;
+        private DateTime _lastRetry;
+        private int _retries;
         private bool _keepaliveBack;
         public void SetConfiguration(byte[] block) { }
         public void AddAddress(IPAddress ip, int prefix) { }
@@ -47,8 +49,20 @@ public sealed class TrafficoNelTunnelTests
             if (_lastHandshake is null && rig.HandshakeOn(Host))
             {
                 _lastHandshake = rig.Now.AddSeconds(-1);
+                _lastRetry = rig.Now;
                 Tx += 148 + 32; // l'inizio dell'handshake e il primo pacchetto vuoto
                 Rx += 92;       // la risposta del server
+            }
+            else if (_lastHandshake is not null && rig.OnlyHandshakesOn(Host) && rig.Now - _lastRetry >= TimeSpan.FromSeconds(6))
+            {
+                // gli handshake passano e i dati no: WireGuard, non vedendo tornare niente, rifà l'handshake e il server
+                // risponde ogni volta; ogni tanto è il server a iniziarne uno. I byte ricevuti crescono, i dati no.
+                _lastRetry = rig.Now;
+                _lastHandshake = rig.Now.AddSeconds(-1);
+                Tx += 148 + 32;
+                Rx += 92;
+                if (++_retries % 3 == 0)
+                    Rx += 148;
             }
             else if (_lastHandshake is not null && (rig.TrafficOn(Host) || rig.KeepaliveBackOn(Host)))
                 _lastHandshake = rig.Now.AddSeconds(-1); // un tunnel che funziona rinnova l'handshake; uno muto no
@@ -92,6 +106,7 @@ public sealed class TrafficoNelTunnelTests
         public Func<string, bool> HandshakeOn = _ => true;       // su quale strada arriva la risposta del server all'handshake
         public Func<string, bool> TrafficOn = _ => false;        // su quale strada il ping torna indietro
         public Func<string, bool> KeepaliveBackOn = _ => false;  // su quale strada torna almeno il pacchetto vuoto di WireGuard
+        public Func<string, bool> OnlyHandshakesOn = _ => false; // su quale strada gli handshake continuano a passare ma i dati no
         public bool ProbesLeave = true;                          // i pacchetti di prova partono davvero (contano nei byte inviati)
         public bool ProbeThrows;
         public int InternetChecks;
@@ -180,6 +195,48 @@ public sealed class TrafficoNelTunnelTests
         Assert.InRange(rig.Probes.Count, 1, 2);
         Assert.DoesNotContain(rig.Log, l => l.Contains(Muto));
         Assert.False(rig.Sup.LastStatus!.ViaHttps);
+    }
+
+    [Fact]
+    public void HandshakeCheContinuanoAPassareMaNessunDato_NonETraffico_SiCambiaModo()
+    {
+        // la prova dal vero dell'11/12: i pacchetti dati si perdono, gli handshake no. I byte ricevuti crescono (92 a ogni
+        // risposta, 148 quando inizia il server) ma dal tunnel non torna niente: il modo va cambiato lo stesso.
+        var rig = new Rig(ConfWithLan()) { OnlyHandshakesOn = h => h == Public, TrafficOn = h => h == Bridge };
+        rig.Run(60);
+        Assert.Equal([Public, Bridge], rig.Hosts);
+        Assert.True(rig.Adapters[0].Rx > 92);      // dopo il primo handshake sono arrivati altri byte: solo handshake
+        Assert.InRange(rig.Lasted(0), ClientSupervisor.TrafficCheckTimeout, ClientSupervisor.TrafficCheckTimeout + TimeSpan.FromSeconds(8));
+        Assert.Contains(rig.Log, l => l.Contains(Muto) && l.Contains("provo il collegamento via HTTPS"));
+        Assert.True(rig.Sup.LastStatus!.ViaHttps);
+    }
+
+    [Fact]
+    public void HandshakeCheContinuanoAPassareInTuttiIModi_IlGiroNonSiFermaSulPrimo()
+    {
+        var rig = new Rig(ConfWithLan()) { OnlyHandshakesOn = _ => true };
+        rig.Run(100);
+        Assert.Equal([Public, Bridge, Lan, Public], rig.Hosts.Take(4));
+    }
+
+    [Theory]
+    [InlineData(0UL, true)]
+    [InlineData(92UL, true)]        // una risposta
+    [InlineData(148UL, true)]       // un inizio (del server)
+    [InlineData(240UL, true)]       // una risposta e un inizio
+    [InlineData(184UL, true)]       // due risposte
+    [InlineData(332UL, true)]       // due risposte e un inizio
+    [InlineData(32UL, false)]       // il pacchetto vuoto di WireGuard
+    [InlineData(64UL, false)]       // due pacchetti vuoti
+    [InlineData(96UL, false)]       // la risposta a un ping
+    [InlineData(124UL, false)]      // una risposta e un pacchetto vuoto
+    [InlineData(188UL, false)]      // una risposta e la risposta a un ping
+    [InlineData(336UL, false)]      // una risposta, un inizio e la risposta a un ping
+    [InlineData(976UL, false)]      // troppi handshake per un passo solo (9 risposte e 1 inizio): nel dubbio è traffico
+    [InlineData(5_000_000UL, false)] // traffico vero
+    public void ByteRicevuti_SoloHandshakeOAncheDati(ulong bytes, bool soloHandshake)
+    {
+        Assert.Equal(soloHandshake, TunnelTraffic.OnlyHandshake(bytes));
     }
 
     [Fact]

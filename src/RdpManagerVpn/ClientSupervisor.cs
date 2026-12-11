@@ -72,6 +72,30 @@ public static class TunnelTraffic
         return (n & mask) == (a & mask);
     }
 
+    /// <summary>Byte dell'inizio di un handshake di WireGuard e della sua risposta: i messaggi che non portano dati.</summary>
+    public const ulong HandshakeInitiationBytes = 148, HandshakeResponseBytes = 92;
+
+    /// <summary>
+    /// Vero se i byte ricevuti in un passo del controllo (due secondi) si spiegano con soli messaggi di handshake (risposte
+    /// da 92 byte e inizi da 148, al più 4 l'uno; zero compreso): allora in quel passo dal tunnel non è tornato nessun dato.
+    /// Serve perché una rete può lasciar passare gli handshake e perdere tutto il resto: WireGuard, non vedendo tornare
+    /// niente, rifà l'handshake ogni pochi secondi, il server risponde ogni volta e i byte ricevuti crescono anche se il
+    /// tunnel è muto (visto dal vero: 976 byte = 9 risposte e 1 inizio in 110 secondi, nessun dato). Un pacchetto dati è
+    /// lungo 32 byte più un multiplo di 16 (32 il pacchetto vuoto, 96 la risposta a un ping): il primo che arriva dà una
+    /// somma che pochi handshake non possono dare. Nel dubbio (troppi byte per un passo) vale come traffico.
+    /// </summary>
+    public static bool OnlyHandshake(ulong bytes)
+    {
+        const ulong most = 4;
+        for (ulong i = 0; i <= most && i * HandshakeInitiationBytes <= bytes; i++)
+        {
+            ulong rest = bytes - i * HandshakeInitiationBytes;
+            if (rest % HandshakeResponseBytes == 0 && rest / HandshakeResponseBytes <= most)
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>
     /// Manda un ping nel tunnel senza aspettarlo: conta che il pacchetto parta, non la risposta (la legge il servizio dai
     /// byte ricevuti dal tunnel). Mai un'eccezione.
@@ -161,7 +185,8 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
 
     /// <summary>
     /// Un modo non ancora «conosciuto» ha fatto l'handshake: il servizio manda pacchetti di prova nel tunnel e, se entro
-    /// questo tempo non torna nemmeno un byte mentre ne sono partiti almeno <see cref="TrafficCheckMinSent"/>, il modo non
+    /// questo tempo non torna nessun dato (i soli messaggi di handshake non contano: <see cref="TunnelTraffic.OnlyHandshake"/>)
+    /// mentre sono partiti almeno <see cref="TrafficCheckMinSent"/> byte, il modo non
     /// funziona e si prova quello dopo. Certe reti lasciano passare solo il primo scambio di WireGuard in UDP (la risposta
     /// del server arriva, tutto il resto si perde): senza questo controllo il tunnel restava «collegato» ma muto, si
     /// riaccendeva ogni 5 minuti sempre nello stesso modo e non arrivava mai al collegamento via HTTPS. Dopo un giro
@@ -220,7 +245,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private System.Net.IPAddress? _probeTarget; // a chi vanno i pacchetti di prova nel tunnel acceso (null = nessun controllo)
     private bool _trafficChecked;       // controllo finito per il tunnel acceso: torna traffico, o non si può giudicare
     private DateTime? _trafficSinceUtc; // quando si è visto il primo handshake del tunnel acceso: da qui si aspetta il traffico
-    private ulong _rxAtHandshake, _txAtHandshake; // byte ricevuti e inviati in quel momento
+    private ulong _rxSeen, _txAtHandshake; // byte ricevuti all'ultimo passo del controllo e byte inviati al primo handshake
 
     public VpnStatus? LastStatus { get; private set; }
     public bool Connected => runner.IsRunning;
@@ -451,10 +476,15 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             if (_trafficSinceUtc is null)
             {
                 _trafficSinceUtc = t;
-                _rxAtHandshake = seen.RxBytes;
+                _rxSeen = seen.RxBytes;
                 _txAtHandshake = seen.TxBytes;
             }
-            if (seen.RxBytes > _rxAtHandshake)
+            // Contano solo i dati: se gli handshake passano e il resto no, WireGuard li rifà di continuo e i byte ricevuti
+            // crescono lo stesso (risposte da 92 byte, inizi da 148) senza che dal tunnel torni niente. Si guarda un passo
+            // alla volta: in due secondi gli handshake sono pochi, e il primo pacchetto dati dà una somma diversa.
+            ulong step = seen.RxBytes > _rxSeen ? seen.RxBytes - _rxSeen : 0;
+            _rxSeen = seen.RxBytes;
+            if (step > 0 && !TunnelTraffic.OnlyHandshake(step))
                 _trafficChecked = true;
             else if (t - _trafficSinceUtc.Value <= TrafficCheckTimeout + (_slowAttempt ? FullCyclePause : TimeSpan.Zero))
             {

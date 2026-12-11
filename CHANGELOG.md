@@ -8,8 +8,10 @@
   desktop remoto non andava su nessun PC. Dopo 5 minuti riaccendeva il tunnel sempre nello stesso modo e non arrivava mai
   al collegamento di riserva via HTTPS: bisognava spuntare a mano «Collegamento sempre via HTTPS».
 - Ora, dopo il primo handshake, il servizio manda qualche pacchetto di prova nel tunnel e controlla che torni qualcosa. Se
-  in 20 secondi non torna nemmeno un byte, passa al modo dopo (di solito via HTTPS) e ci resta. Il registro dice «Il
+  in 20 secondi non torna nessun dato, passa al modo dopo (di solito via HTTPS) e ci resta. Il registro dice «Il
   server ha risposto all'inizio del collegamento ma dal tunnel non torna niente: provo il collegamento via HTTPS.»
+- Contano solo i dati: se la rete lascia passare gli handshake e perde tutto il resto, le risposte del server che
+  continuano ad arrivare non valgono come traffico (provato dal vero scartando sul server i soli pacchetti dati di un PC).
 - Dove la VPN funziona già non cambia niente: il controllo dura un paio di secondi, si fa solo all'accensione e non
   richiede che il server risponda al ping. Se i pacchetti di prova non possono partire (ping bloccato sul PC) vale
   l'handshake, come prima.
