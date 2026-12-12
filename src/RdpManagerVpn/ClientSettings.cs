@@ -30,6 +30,12 @@ public sealed record ClientSettings
     /// </summary>
     public string CartellaFileRicevuti { get; init; } = "";
 
+    /// <summary>
+    /// «Chiedi prima di salvare i file in arrivo»: con questa voce accesa torna l'avviso con Accetta / Rifiuta. Predefinito
+    /// spento: i file (arrivano solo dai dispositivi del proprio account) si salvano da soli nella cartella dei ricevuti.
+    /// </summary>
+    public bool ChiediPrimaDiSalvare { get; init; }
+
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
     /// <summary>File assente, vuoto o rovinato: valori predefiniti (le impostazioni non devono mai impedire l'avvio).</summary>

@@ -107,7 +107,7 @@ public static class SendToRequest
         count == 1 ? $"Invio di «{fileName}» a {to}…" : $"Invio di «{fileName}» a {to} ({index} di {count})…";
 
     public static string DoneText(int sent, string to) =>
-        sent == 1 ? $"File inviato a {to}: il PC deve accettarlo." : $"{sent} file inviati a {to}: il PC deve accettarli.";
+        sent == 1 ? $"File inviato a {to}." : $"{sent} file inviati a {to}.";
 
     public const string OnlyFilesText = "Si possono inviare solo file (non cartelle): comprimi la cartella in uno .zip e invia quello.";
 

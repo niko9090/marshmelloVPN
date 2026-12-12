@@ -913,7 +913,7 @@ internal sealed class PlanciaForm : Form
             }
         }
         if (sent > 1)
-            SetStatus($"{sent} file inviati a {row.Name}: il PC deve accettarli.");
+            SetStatus($"{sent} file inviati a {row.Name}.");
     }
 
     // ── account ──

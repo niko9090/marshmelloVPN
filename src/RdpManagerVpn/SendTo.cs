@@ -204,7 +204,7 @@ internal sealed class SendToForm : Form
             }
             _list.SelectedIndex = 0;
             _list.Focus();
-            _status.Text = "Scegli il PC e premi «Invia». Chi lo riceve deve accettarlo.";
+            _status.Text = "Scegli il PC e premi «Invia».";
         }
         catch (OperationCanceledException) when (_closing.IsCancellationRequested)
         {

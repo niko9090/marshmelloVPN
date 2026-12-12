@@ -324,6 +324,81 @@ public class VpnFileTransferTests : IDisposable
         Assert.Contains("disco pieno", Assert.Single(rig.Notices));
     }
 
+    // dalla 2.5.0 il predefinito è il salvataggio automatico: nessun avviso prima, si dice chi ha mandato cosa e dove è finito
+
+    [Fact]
+    public async Task Coordinatore_automatico_salva_e_dice_chi_ha_mandato_il_file()
+    {
+        var rig = new Rig { Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/ricevuti", Automatic: true) };
+        var c = rig.Build();
+
+        await c.CheckAsync();
+        await c.CheckAsync();
+
+        Assert.Equal(["a1b2@/ricevuti"], rig.Accepted); // una volta sola
+        var notice = Assert.Single(rig.Notices);
+        Assert.Contains("Casa", notice);
+        Assert.Contains("«relazione.pdf»", notice);
+        Assert.Contains("ricevuti", notice);
+    }
+
+    [Fact]
+    public async Task Coordinatore_automatico_con_server_muto_riprova_da_solo_e_avvisa_una_volta()
+    {
+        var rig = new Rig
+        {
+            Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/ricevuti", Automatic: true),
+            AcceptError = new SyncUnreachableException("giù"),
+        };
+        var c = rig.Build();
+
+        await c.CheckAsync();
+        await c.CheckAsync();
+        Assert.Equal(2, rig.Asked.Count); // riprovato al giro dopo, senza aspettare il prossimo avvio
+        Assert.Contains("riprovo", Assert.Single(rig.Notices)); // detto una volta sola
+
+        rig.AcceptError = null;
+        await c.CheckAsync();
+        await c.CheckAsync();
+        Assert.Equal(["a1b2@/ricevuti"], rig.Accepted);
+        Assert.Equal(2, rig.Notices.Count);
+        Assert.Contains("salvato in", rig.Notices[1]);
+    }
+
+    [Fact]
+    public async Task Coordinatore_automatico_con_cartella_non_scrivibile_avvisa_e_non_insiste()
+    {
+        var rig = new Rig
+        {
+            Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/ricevuti", Automatic: true),
+            AcceptError = new IOException("disco pieno"),
+        };
+        var c = rig.Build();
+
+        await c.CheckAsync();
+        await c.CheckAsync();
+
+        Assert.Single(rig.Asked);
+        Assert.Contains("disco pieno", Assert.Single(rig.Notices));
+    }
+
+    [Fact]
+    public async Task Coordinatore_con_avviso_e_server_muto_resta_come_prima()
+    {
+        var rig = new Rig
+        {
+            Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/x"),
+            AcceptError = new SyncUnreachableException("giù"),
+        };
+        var c = rig.Build();
+
+        await c.CheckAsync();
+        await c.CheckAsync();
+
+        Assert.Single(rig.Asked); // l'avviso non si ripresenta ogni 30 secondi
+        Assert.Contains("prossimo avvio", Assert.Single(rig.Notices));
+    }
+
     [Fact]
     public async Task Coordinatore_non_si_sovrappone_mentre_l_avviso_e_aperto()
     {

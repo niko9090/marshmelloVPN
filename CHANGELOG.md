@@ -12,8 +12,13 @@
   finivano nella cartella del profilo (`C:\Users\nome`).
 - La cartella si può cambiare: menu dell'icona → «Cartella dei file ricevuti…» (scegliere di nuovo «Download» rimette il
   predefinito). Se la cartella scelta non è raggiungibile (disco tolto) si torna a «Download», così il file non si perde.
-- Nell'avviso «File in arrivo» c'è anche «Accetta in un'altra cartella…», per decidere dove salvare quel solo file.
-- Quando è aperto RdpManager con lo stesso account, i file in arrivo li presenta lui (con la sua cartella), come prima.
+- **Niente più «Accetta»**: i file in arrivo (arrivano solo dai dispositivi del tuo account) si salvano da soli nella
+  cartella dei ricevuti, come sul telefono. Un fumetto dice chi ha mandato cosa e dove è stato salvato (un clic apre la
+  cartella). Se in quel momento il server non risponde, l'icona riprova da sola ogni 30 secondi.
+- Chi preferisce decidere file per file accende dal menu dell'icona «Chiedi prima di salvare i file in arrivo»: torna
+  l'avviso con Accetta / Rifiuta / Più tardi, e in più «Accetta in un'altra cartella…» per quel solo file.
+- Quando è aperto RdpManager con lo stesso account, i file in arrivo li presenta ancora lui (con il suo avviso e la sua
+  cartella), come prima.
 
 ## 2.4.2
 

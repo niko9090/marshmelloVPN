@@ -140,8 +140,8 @@ public class InviaATests : IDisposable
     {
         Assert.Equal("Invia «foto.jpg» a…", SendToRequest.Heading([@"C:\x\foto.jpg"]));
         Assert.Equal("Invia 3 file a…", SendToRequest.Heading(["a", "b", "c"]));
-        Assert.Equal("File inviato a Aiutante: il PC deve accettarlo.", SendToRequest.DoneText(1, "Aiutante"));
-        Assert.Equal("2 file inviati a Aiutante: il PC deve accettarli.", SendToRequest.DoneText(2, "Aiutante"));
+        Assert.Equal("File inviato a Aiutante.", SendToRequest.DoneText(1, "Aiutante"));
+        Assert.Equal("2 file inviati a Aiutante.", SendToRequest.DoneText(2, "Aiutante"));
         Assert.Equal("Invio di «a.txt» a Aiutante…", SendToRequest.ProgressText("a.txt", 1, 1, "Aiutante"));
         Assert.Equal("Invio di «b.txt» a Aiutante (2 di 3)…", SendToRequest.ProgressText("b.txt", 2, 3, "Aiutante"));
         Assert.Equal("Aiutante", SendToRequest.TargetText(new VpnDashboardRow("Aiutante", "10.66.0.10", true, "", "")));
@@ -237,16 +237,19 @@ public class InviaATests : IDisposable
     {
         var path = Path.Combine(_dir, "impostazioni.json");
         Assert.Equal("", new ClientSettings().CartellaFileRicevuti);
+        Assert.False(new ClientSettings().ChiediPrimaDiSalvare); // predefinito: i file in arrivo si salvano da soli
 
         File.WriteAllText(path, """{ "AvviaConWindows": false, "SempreViaHttps": true }"""); // file della 2.4.2
         var old = ClientSettings.Load(path);
         Assert.False(old.AvviaConWindows);
         Assert.True(old.SempreViaHttps);
         Assert.Equal("", old.CartellaFileRicevuti);
+        Assert.False(old.ChiediPrimaDiSalvare);
 
-        (old with { CartellaFileRicevuti = @"D:\Ricevuti" }).Save(path);
+        (old with { CartellaFileRicevuti = @"D:\Ricevuti", ChiediPrimaDiSalvare = true }).Save(path);
         var saved = ClientSettings.Load(path);
         Assert.Equal(@"D:\Ricevuti", saved.CartellaFileRicevuti);
+        Assert.True(saved.ChiediPrimaDiSalvare);
         Assert.True(saved.SempreViaHttps);
     }
 }

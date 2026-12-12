@@ -38,6 +38,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private readonly EventWaitHandle _planciaSignal = PlanciaSignal.Create();
     private readonly RegisteredWaitHandle _planciaWait;
     private readonly ToolStripMenuItem _receiveItem = new("Cartella dei file ricevuti…");
+    private readonly ToolStripMenuItem _askItem = new("Chiedi prima di salvare i file in arrivo") { CheckOnClick = false };
     private readonly EventWaitHandle _sendSignal = SendToSignal.Create();
     private readonly RegisteredWaitHandle _sendWait;
     private SendToForm? _sendTo;
@@ -75,9 +76,14 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             (file, _) =>
             {
                 _lastSaved = null;
-                // la cartella dei file ricevuti si rilegge a ogni file: vale subito la scelta appena fatta dal menu
-                var folder = VpnFileModel.ReceiveFolder(ClientSettings.Load(ClientPaths.Settings(programData)).CartellaFileRicevuti);
-                return Task.FromResult(IncomingFilePrompt.Ask(file, folder));
+                // le impostazioni si rileggono a ogni file: vale subito la scelta appena fatta dal menu
+                var settings = ClientSettings.Load(ClientPaths.Settings(programData));
+                var folder = VpnFileModel.ReceiveFolder(settings.CartellaFileRicevuti);
+                // predefinito: il file si salva da solo (arriva solo dai dispositivi del proprio account); l'avviso con
+                // Accetta / Rifiuta resta per chi accende «Chiedi prima di salvare i file in arrivo»
+                return Task.FromResult(settings.ChiediPrimaDiSalvare
+                    ? IncomingFilePrompt.Ask(file, folder)
+                    : new IncomingFileDecision(IncomingFileChoice.Accept, folder, Automatic: true));
             },
             async (file, folder, ct) => _lastSaved = await _net.AcceptAsync(file, folder, ct),
             (file, ct) => _net.RejectAsync(file, ct),
@@ -111,9 +117,11 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _planciaItem.Font = new Font(menu.Font, FontStyle.Bold);
         _planciaItem.Click += (_, _) => ShowPlancia();
         menu.Items.AddRange([_planciaItem, new ToolStripSeparator(), _statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
-            _autoStartItem, _reconnectItem, _exitItem, _httpsItem, _receiveItem, new ToolStripSeparator(), _updateItem, new ToolStripSeparator(),
+            _autoStartItem, _reconnectItem, _exitItem, _httpsItem, new ToolStripSeparator(), _receiveItem, _askItem, new ToolStripSeparator(),
+            _updateItem, new ToolStripSeparator(),
             new ToolStripMenuItem("Esci", null, (_, _) => ExitApp())]);
         _receiveItem.Click += (_, _) => ChooseReceiveFolder();
+        _askItem.Click += (_, _) => { if (Save(_settings with { ChiediPrimaDiSalvare = !_settings.ChiediPrimaDiSalvare })) Refresh(); };
         // la cartella in uso si legge solo quando il menu si apre (un disco di rete lento non deve pesare sul giro dei 2 secondi)
         menu.Opening += (_, _) => _receiveItem.ToolTipText = "Adesso: " + VpnFileModel.ReceiveFolder(_settings.CartellaFileRicevuti);
         _updateItem.Click += (_, _) => OnUpdateItem();
@@ -215,6 +223,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _reconnectItem.Checked = _settings.RiconnettiDaSolo;
         _exitItem.Checked = _settings.UscitaDaCasa;
         _httpsItem.Checked = _settings.SempreViaHttps;
+        _askItem.Checked = _settings.ChiediPrimaDiSalvare;
 
         bool installed = ServiceInstalled;
         var state = installed ? _control.Query(ClientPaths.ServiceName) : TunnelState.Spento;

@@ -202,9 +202,16 @@ public static class VpnFileModel
     public static string PromptText(IncomingFile f) =>
         $"{f.From} vuole inviarti il file «{f.FileName}» ({FormatSize(f.Size)}).";
 
-    public static string SentText(string to, string fileName) => $"«{fileName}» inviato a {to}. Il PC deve accettarlo.";
+    public static string SentText(string to, string fileName) => $"«{fileName}» inviato a {to}.";
 
     public static string SavedText(string path) => $"File salvato in {path}";
+
+    /// <summary>Un file salvato da solo, senza avviso prima: si dice anche chi l'ha mandato.</summary>
+    public static string ReceivedText(IncomingFile f, string path) => $"{f.From} ti ha inviato «{f.FileName}»: salvato in {path}";
+
+    /// <summary>Salvataggio automatico rimandato perché il server non risponde (si dice una volta sola per file).</summary>
+    public static string RetryText(IncomingFile f) =>
+        $"{f.From} ti ha inviato «{f.FileName}», ma il server non risponde: riprovo da solo fra poco.";
 
     public static string SendError(Exception ex) => ex switch
     {
@@ -308,8 +315,12 @@ internal static class KnownDownloads
 
 public enum IncomingFileChoice { Later, Accept, Reject }
 
-/// <summary>Risposta dell'utente all'avviso: <see cref="Folder"/> vale solo per «Accetta».</summary>
-public sealed record IncomingFileDecision(IncomingFileChoice Choice, string? Folder = null);
+/// <summary>
+/// Risposta dell'utente all'avviso: <see cref="Folder"/> vale solo per «Accetta». <see cref="Automatic"/>: nessun avviso,
+/// il file si salva da solo (predefinito dalla 2.5.0: arriva solo dai dispositivi del proprio account); se il server non
+/// risponde si riprova al giro dopo invece di aspettare il prossimo avvio.
+/// </summary>
+public sealed record IncomingFileDecision(IncomingFileChoice Choice, string? Folder = null, bool Automatic = false);
 
 /// <summary>
 /// Controlla i file in arrivo e li presenta uno alla volta (nessuna interfaccia: la finestra dell'avviso è un delegato).
@@ -326,6 +337,7 @@ public sealed class IncomingFilesCoordinator(
     Func<IncomingFile, CancellationToken, Task>? text = null)
 {
     private readonly HashSet<string> _handled = [];
+    private readonly HashSet<string> _retrying = [];
     private int _running;
 
     /// <summary>Un solo controllo alla volta: se l'avviso è ancora aperto, il giro successivo non fa nulla.</summary>
@@ -370,7 +382,7 @@ public sealed class IncomingFilesCoordinator(
                     {
                         case IncomingFileChoice.Accept:
                             var saved = await accept(file, decision.Folder ?? VpnFileModel.DefaultFolder(), ct);
-                            notify(VpnFileModel.SavedText(saved));
+                            notify(decision.Automatic ? VpnFileModel.ReceivedText(file, saved) : VpnFileModel.SavedText(saved));
                             break;
                         case IncomingFileChoice.Reject:
                             await reject(file, ct);
@@ -380,8 +392,19 @@ public sealed class IncomingFilesCoordinator(
                 catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
                                                or HttpRequestException or IOException or UnauthorizedAccessException)
                 {
-                    // Accettazione non riuscita: si potrà riprovare al prossimo avvio (il file è ancora sul server).
-                    notify(VpnFileModel.ReceiveError(ex));
+                    if (decision is { Choice: IncomingFileChoice.Accept, Automatic: true } && ex is SyncUnreachableException or HttpRequestException)
+                    {
+                        // Salvataggio automatico e server che non risponde: il file è ancora sul server, si riprova da soli al
+                        // prossimo giro (30 secondi) e lo si dice una volta sola.
+                        _handled.Remove(file.Id);
+                        if (_retrying.Add(file.Id))
+                            notify(VpnFileModel.RetryText(file));
+                    }
+                    else
+                    {
+                        // Accettazione non riuscita: si potrà riprovare al prossimo avvio (il file è ancora sul server).
+                        notify(VpnFileModel.ReceiveError(ex));
+                    }
                 }
             }
         }
