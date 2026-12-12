@@ -233,6 +233,9 @@ internal sealed class PlanciaForm : Form
         menu.Items.Add("Copia nome di rete (nome.vpn)", null, (_, _) => CopyHostName());
         menu.Items.Add("Copia nome", null, (_, _) => CopyAddress(true));
         menu.Items.Add(new ToolStripSeparator());
+        var miUpdate = menu.Items.Add(RemoteUpdate.MenuText, null, (_, _) => RemoteUpdateSelected());
+        var miUpdateAll = menu.Items.Add(RemoteUpdate.AllMenuText, null, (_, _) => RemoteUpdateAll());
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_renameItem);
         menu.Items.Add(_removeItem);
         _renameItem.Click += (_, _) => RenameSelected();
@@ -248,6 +251,11 @@ internal sealed class PlanciaForm : Form
             miWake.Enabled = _wake.Enabled;
             _followItem.Checked = _host.Watcher.Follow.Contains(row.Device);
             _followItem.Enabled = !PlanciaModel.IsThisPc(row, _host.MyAddress);
+            miUpdate.Enabled = PlanciaModel.IsMine(row, _net.Account.Username) && !PlanciaModel.IsThisPc(row, _host.MyAddress);
+            miUpdate.ToolTipText = miUpdate.Enabled
+                ? "Gli chiede di installare l'ultima versione pubblicata, senza che nessuno debba confermare là (la VPN di quel dispositivo si ferma per qualche secondo). Ti risponde con un messaggio."
+                : "Solo per gli altri dispositivi del tuo account.";
+            miUpdateAll.Enabled = UpdateTargets().Count > 0;
             _renameItem.Enabled = PlanciaModel.IsMine(row, _net.Account.Username);
             _renameItem.ToolTipText = _renameItem.Enabled ? "" : "Si rinominano solo i PC del tuo account.";
             _removeItem.Enabled = PlanciaModel.CanRemove(row, _host.MyAddress, _net.Account.Username);
@@ -792,6 +800,59 @@ internal sealed class PlanciaForm : Form
             SetStatus("L'avviso non si riesce a salvare: " + ex.Message);
         }
         FillList();
+    }
+
+    /// <summary>Gli altri dispositivi del proprio account (accesi o no: chi è spento lo farà alla prossima accensione).</summary>
+    private List<VpnDashboardRow> UpdateTargets() =>
+        _rows.Where(r => PlanciaModel.IsMine(r, _net.Account.Username) && !PlanciaModel.IsThisPc(r, _host.MyAddress)).ToList();
+
+    private async void RemoteUpdateSelected()
+    {
+        if (Selected is not { } row)
+            return;
+        await SendRemoteUpdatesAsync([row]);
+    }
+
+    private async void RemoteUpdateAll()
+    {
+        var targets = UpdateTargets();
+        if (targets.Count == 0)
+            return;
+        if (MessageBox.Show(this, RemoteUpdate.AskAllText(targets.Count), RemoteUpdate.MenuText, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+            return;
+        await SendRemoteUpdatesAsync(targets);
+    }
+
+    private async Task SendRemoteUpdatesAsync(IReadOnlyList<VpnDashboardRow> targets)
+    {
+        BeginBusy(targets.Count == 1 ? $"Richiesta di aggiornamento a {targets[0].Name}…" : $"Richiesta di aggiornamento a {targets.Count} dispositivi…");
+        int sent = 0;
+        string? error = null;
+        try
+        {
+            foreach (var row in targets)
+            {
+                try
+                {
+                    await _net.SendUpdateCommandAsync(row.Device, _closing.Token);
+                    sent++;
+                }
+                catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
+                                               or HttpRequestException or IOException)
+                {
+                    error = $"{row.Name}: {VpnFileModel.SendError(ex)}";
+                }
+            }
+            var done = targets.Count == 1 && sent == 1 ? RemoteUpdate.SentText(targets[0].Name) : RemoteUpdate.SentAllText(sent);
+            SetStatus(error is null ? done : (sent > 0 ? done + " Non inviata a " + error : "Richiesta non inviata. " + error));
+        }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            EndBusy();
+        }
     }
 
     private async void SendText()

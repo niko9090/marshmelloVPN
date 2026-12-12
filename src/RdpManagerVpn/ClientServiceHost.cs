@@ -51,6 +51,21 @@ internal static class ClientServiceHost
 
         int exitCode = 0;
         var settingsPath = ClientPaths.Settings(_programData);
+        // aggiornato da un altro dispositivo (installer avviato dal servizio di prima): si riaprono le icone degli utenti
+        var exePath = Environment.ProcessPath ?? Path.Combine(_exeDirectory, "RdpManagerVpn.exe");
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            try
+            {
+                ServiceUpdater.ReopenTraysIfUpdated(_programData, exePath, Log);
+            }
+            catch (Exception ex)
+            {
+                Log("Icone non riaperte dopo l'aggiornamento: " + ex.Message);
+            }
+        });
+        var remoteUpdate = new ServiceUpdater(_programData, _exeDirectory, Log);
         try
         {
             SetStatus(StartPending, 0, 20000);
@@ -87,6 +102,7 @@ internal static class ClientServiceHost
                         else
                             peers.Stop();
                         WriteStatus(supervisor.LastStatus);
+                        remoteUpdate.Poll(DateTime.UtcNow); // «Aggiorna marshmelloVPN» da un altro dispositivo
                         return true;
                     });
                     if (!keepGoing)

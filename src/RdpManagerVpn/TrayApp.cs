@@ -97,7 +97,8 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
                 // come una chat: in basso a destra, senza prendere la tastiera, e resta nei «Messaggi ricevuti»
                 ShowMessages(_messages.Add(new ReceivedMessage(DateTimeOffset.Now, file.From, content)), activate: false);
                 System.Media.SystemSounds.Asterisk.Play();
-            });
+            },
+            (file, ct) => OnRemoteUpdateAsync(file, ct));
         // la password salvata non vale più: un fumetto una volta sola; la plancia, aperta, mostra il riquadro di accesso
         _net.PasswordStopped += text => { if (!_invoker.IsDisposed) _invoker.BeginInvoke(() => ShowBalloon(text, ShowPlancia, ToolTipIcon.Warning)); };
         _watcher = new NetworkWatcher(_net, ClientPaths.Names(programData), ClientConfigApplier.DefaultWorkFolder());
@@ -145,7 +146,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _icon.BalloonTipClosed += (_, _) => _balloonAction = null;
         // file e testi in arrivo dagli altri dispositivi dell'account: ogni pochi secondi (anche a plancia chiusa), così
         // un testo mandato dal telefono compare quasi subito e non dopo mezzo minuto
-        _filesTimer.Tick += async (_, _) => { _net.Reload(); await _incoming.CheckAsync(); };
+        _filesTimer.Tick += async (_, _) => { _net.Reload(); await _incoming.CheckAsync(); await ReplyAfterRemoteUpdateAsync(); };
         _filesTimer.Start();
         // occhiata alla rete ogni minuto: avvisi dei PC seguiti, nomi .vpn, come accendere i PC spenti
         _watchTimer.Tick += async (_, _) => await _watcher.TickAsync();
@@ -397,6 +398,106 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             return;
         if (Save(_settings with { CartellaFileRicevuti = VpnFileModel.ReceiveChoice(dialog.SelectedPath) }))
             ShowBalloon("I file ricevuti si salvano in " + VpnFileModel.ReceiveFolder(_settings.CartellaFileRicevuti), null, ToolTipIcon.Info);
+    }
+
+    // ── «Aggiorna marshmelloVPN» chiesto da un altro dispositivo dell'account ──
+
+    private bool _replying;
+
+    /// <summary>
+    /// Il comando arrivato dal server: lo si ritira, si guarda se c'è una versione nuova e, se c'è, si lascia la richiesta al
+    /// servizio (che installa senza UAC) e ci si ricorda chi l'ha chiesto per mandargli l'esito. Se è già aggiornata si
+    /// risponde subito.
+    /// </summary>
+    private async Task OnRemoteUpdateAsync(IncomingFile file, CancellationToken ct)
+    {
+        await _net.TakeCommandAsync(file, ct);
+        var me = await _net.MyDeviceNameAsync(ct);
+        var check = await _updater.CheckAsync(ct);
+        if (check is not { Status: UpdateCheckStatus.NewerAvailable, Release: { } release })
+        {
+            var reply = check.Status == UpdateCheckStatus.UpToDate
+                ? RemoteUpdate.UpToDateReply(me, AppInfo.Version)
+                : RemoteUpdate.CheckFailedReply(me, "GitHub non risponde: riprova più tardi.");
+            await TrySendTextAsync(file.From, reply, ct);
+            return;
+        }
+        var now = DateTime.UtcNow;
+        Directory.CreateDirectory(AppPaths.DataFolder);
+        File.WriteAllText(Path.Combine(AppPaths.DataFolder, RemoteUpdate.ReplyFileName), RemoteUpdate.Stamp(now, RemoteUpdate.ReplyText(file.From, release.Version)));
+        File.WriteAllText(Path.Combine(ClientPaths.DataDirectory(_programData), RemoteUpdate.RequestFileName), RemoteUpdate.Stamp(now, file.From));
+        ShowBalloon(RemoteUpdate.StartingNotice(file.From, release.Version), null, ToolTipIcon.Info);
+        // la richiesta la esegue il servizio: se è fermo (VPN spenta) lo si accende, altrimenti aspetterebbe fino alla prossima accensione
+        try
+        {
+            if (ServiceInstalled && _control.Query(ClientPaths.ServiceName) == TunnelState.Spento)
+                ServiceStarter.StartManual(ClientPaths.ServiceName);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Dopo un aggiornamento chiesto da un altro dispositivo: se la versione è quella attesa gli si manda «aggiornata»; se il
+    /// servizio ha scritto che non è riuscito, gli si manda il perché. Una volta sola (poi il promemoria si cancella).
+    /// </summary>
+    private async Task ReplyAfterRemoteUpdateAsync()
+    {
+        if (_replying)
+            return;
+        var replyPath = Path.Combine(AppPaths.DataFolder, RemoteUpdate.ReplyFileName);
+        if (!File.Exists(replyPath))
+            return;
+        _replying = true;
+        try
+        {
+            var now = DateTime.UtcNow;
+            var info = RemoteUpdate.ParseReply(RemoteUpdate.ReadStamp(File.ReadAllText(replyPath), now, RemoteUpdate.ReplyMaxAge));
+            if (info is not { } pending)
+            {
+                File.Delete(replyPath); // vecchio o rovinato
+                return;
+            }
+            string? text = null;
+            if (AppInfo.Version >= pending.Target)
+                text = RemoteUpdate.UpdatedReply(await _net.MyDeviceNameAsync(), AppInfo.Version);
+            else
+            {
+                var failedPath = Path.Combine(ClientPaths.DataDirectory(_programData), RemoteUpdate.FailedFileName);
+                if (File.Exists(failedPath) && File.GetLastWriteTimeUtc(failedPath) >= File.GetLastWriteTimeUtc(replyPath)
+                    && RemoteUpdate.ReadStamp(File.ReadAllText(failedPath), now, RemoteUpdate.ReplyMaxAge) is { } why)
+                {
+                    text = RemoteUpdate.FailedReply(await _net.MyDeviceNameAsync(), why);
+                    ShowBalloon(text, null, ToolTipIcon.Warning);
+                }
+            }
+            if (text is not null && await TrySendTextAsync(pending.Requester, text, CancellationToken.None))
+                File.Delete(replyPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+                                       or SyncServerException or SyncUnreachableException or HttpRequestException)
+        {
+            // al giro dopo
+        }
+        finally
+        {
+            _replying = false;
+        }
+    }
+
+    private async Task<bool> TrySendTextAsync(string to, string text, CancellationToken ct)
+    {
+        try
+        {
+            await _net.SendTextAsync(to, text, ct);
+            return true;
+        }
+        catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
+                                       or HttpRequestException or IOException or ArgumentException)
+        {
+            return false;
+        }
     }
 
     private void ShowBalloon(string text, Action? onClick, ToolTipIcon icon, string title = "marshmelloVPN")

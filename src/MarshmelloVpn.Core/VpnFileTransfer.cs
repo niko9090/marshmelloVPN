@@ -340,7 +340,8 @@ public sealed class IncomingFilesCoordinator(
     Func<IncomingFile, string, CancellationToken, Task<string>> accept,
     Func<IncomingFile, CancellationToken, Task> reject,
     Action<string> notify,
-    Func<IncomingFile, CancellationToken, Task>? text = null)
+    Func<IncomingFile, CancellationToken, Task>? text = null,
+    Func<IncomingFile, CancellationToken, Task>? command = null)
 {
     private readonly HashSet<string> _handled = [];
     private readonly HashSet<string> _retrying = [];
@@ -367,6 +368,20 @@ public sealed class IncomingFilesCoordinator(
             {
                 if (ct.IsCancellationRequested || !_handled.Add(file.Id))
                     continue;
+                if (command is not null && RemoteUpdate.IsCommand(file))
+                {
+                    // «Aggiorna marshmelloVPN» da un altro dispositivo dell'account: niente domande, niente file salvato
+                    try
+                    {
+                        await command(file, ct);
+                    }
+                    catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
+                                                   or HttpRequestException or IOException or UnauthorizedAccessException)
+                    {
+                        _handled.Remove(file.Id); // resta sul server: si riprova al giro dopo
+                    }
+                    continue;
+                }
                 if (text is not null && VpnTextMessage.IsTextMessage(file))
                 {
                     // «Invia testo» da un altro PC: si scarica e si mostra con «Copia negli appunti», senza domande

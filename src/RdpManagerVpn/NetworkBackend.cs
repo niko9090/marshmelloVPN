@@ -174,6 +174,44 @@ internal sealed class NetworkBackend
         }, ct);
     }
 
+    /// <summary>«Aggiorna marshmelloVPN» a un altro dispositivo dell'account (viaggia come file <see cref="RemoteUpdate.FileName"/>).</summary>
+    public async Task SendUpdateCommandAsync(string to, CancellationToken ct = default)
+    {
+        var device = await DeviceNameAsync(ct);
+        var bytes = RemoteUpdate.Body(device);
+        await CallAsync(async (token, c) =>
+        {
+            using var stream = new MemoryStream(bytes, writable: false);
+            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
+            await client.SendAsync(token, to, RemoteUpdate.FileName, stream, c);
+            return true;
+        }, ct);
+    }
+
+    /// <summary>Il nome di questo PC nell'account (quello che vedono gli altri dispositivi).</summary>
+    public Task<string> MyDeviceNameAsync(CancellationToken ct = default) => DeviceNameAsync(ct);
+
+    /// <summary>Ritira dal server un comando (lo toglie da lì) senza tenerne il contenuto.</summary>
+    public async Task TakeCommandAsync(IncomingFile file, CancellationToken ct = default)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "marshmelloVPN-comandi", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            await AcceptAsync(file, folder, ct);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
     /// <summary>Un testo in arrivo: lo ritira dal server (in una cartella temporanea che poi si cancella) e lo restituisce.</summary>
     public async Task<string> ReceiveTextAsync(IncomingFile file, CancellationToken ct = default)
     {

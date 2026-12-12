@@ -1,5 +1,20 @@
 # Novità di marshmelloVPN
 
+## 2.6.0
+
+**Aggiornare gli altri dispositivi da qui**
+- Nella plancia, clic destro su un PC o un telefono del tuo account: «Aggiorna marshmelloVPN». Gli chiede di installare
+  l'ultima versione pubblicata, senza che nessuno debba confermare davanti a quel PC (niente richiesta di Windows): lo fa
+  il servizio di marshmelloVPN, che scarica l'installer da GitHub, lo verifica con SHA256SUMS.txt e lo installa in
+  silenzio; poi riapre l'icona. La VPN di quel PC si ferma per qualche secondo.
+- «Aggiorna marshmelloVPN su tutti i dispositivi…» lo chiede a tutti in una volta (chi è spento lo farà alla prossima
+  accensione, entro un giorno).
+- Ogni dispositivo ti risponde con un messaggio: «aggiornata alla …», «già aggiornata» o il motivo se non ci è riuscito.
+- Il comando passa dal server come i file e i testi, quindi solo fra dispositivi del tuo account, e non porta programmi
+  né istruzioni: al massimo fa installare l'ultima versione ufficiale. Vale dalla 2.6.0 in poi: la prima volta ogni PC
+  va aggiornato come sempre («Installa adesso»).
+- Serve un utente collegato al PC (l'icona riceve il comando). Se la VPN è spenta, il servizio si accende per aggiornare.
+
 ## 2.5.0
 
 **«Invia a → marshmelloVPN» in Esplora file, e i file ricevuti vanno in «Download»**
