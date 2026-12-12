@@ -10,6 +10,11 @@ namespace MarshmelloVpn.Core;
 /// l'icona lo riceve e lascia una richiesta (<see cref="RequestFileName"/>) che il servizio (SYSTEM) esegue senza UAC;
 /// alla fine chi l'ha chiesto riceve un testo con l'esito. Le versioni vecchie lo vedono come un file qualsiasi.
 /// </summary>
+public enum UpdatePhase { Controllo, Scarico, Verifica, Installo, Conferma, Fatto, GiaAggiornata, Errore }
+
+/// <summary>A che punto è l'aggiornamento di un altro dispositivo (ricevuto come <see cref="RemoteUpdate.StatusFileName"/>).</summary>
+public sealed record RemoteUpdateStatus(UpdatePhase Phase, int Percent, string Version, string Text = "");
+
 public static class RemoteUpdate
 {
     public const string FileName = "aggiorna.mvpn.cmd";
@@ -38,6 +43,89 @@ public static class RemoteUpdate
 
     public static bool IsCommand(IncomingFile file) =>
         file.FileName.Equals(FileName, StringComparison.OrdinalIgnoreCase) && file.Size is >= 0 and <= MaxBytes;
+
+    // ── avanzamento: il dispositivo che si aggiorna lo manda a chi l'ha chiesto («fase|percento|versione|testo») ──
+
+    /// <summary>Un passo dell'aggiornamento, mandato a chi l'ha chiesto (che lo mostra con una barra).</summary>
+    public const string StatusFileName = "aggiorna-stato.mvpn";
+
+    /// <summary>In %ProgramData%\RdpManagerVPN: il servizio ci scrive a che punto è (l'icona lo inoltra).</summary>
+    public const string ProgressFileName = "aggiornamento-stato.txt";
+
+    public static bool IsStatus(IncomingFile file) =>
+        file.FileName.Equals(StatusFileName, StringComparison.OrdinalIgnoreCase) && file.Size is >= 0 and <= MaxBytes;
+
+    /// <summary>Comando o avanzamento: file di servizio, non vanno né salvati né mostrati come testi.</summary>
+    public static bool IsControl(IncomingFile file) => IsCommand(file) || IsStatus(file);
+
+    public static string StatusBody(UpdatePhase phase, int percent, string version, string text = "") =>
+        string.Join('|', PhaseCode(phase), Math.Clamp(percent, 0, 100).ToString(CultureInfo.InvariantCulture), version,
+            text.Replace("\r", " ").Replace("\n", " "));
+
+    public static RemoteUpdateStatus? ParseStatus(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+            return null;
+        var p = body.Trim().Split('|', 4);
+        if (p.Length < 3 || PhaseOf(p[0]) is not { } phase || !int.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var pct))
+            return null;
+        return new RemoteUpdateStatus(phase, Math.Clamp(pct, 0, 100), p[2], p.Length > 3 ? p[3] : "");
+    }
+
+    private static string PhaseCode(UpdatePhase p) => p switch
+    {
+        UpdatePhase.Controllo => "controllo",
+        UpdatePhase.Scarico => "scarico",
+        UpdatePhase.Verifica => "verifica",
+        UpdatePhase.Installo => "installo",
+        UpdatePhase.Conferma => "conferma",
+        UpdatePhase.Fatto => "fatto",
+        UpdatePhase.GiaAggiornata => "gia",
+        _ => "errore",
+    };
+
+    private static UpdatePhase? PhaseOf(string code) => code.Trim() switch
+    {
+        "controllo" => UpdatePhase.Controllo,
+        "scarico" => UpdatePhase.Scarico,
+        "verifica" => UpdatePhase.Verifica,
+        "installo" => UpdatePhase.Installo,
+        "conferma" => UpdatePhase.Conferma,
+        "fatto" => UpdatePhase.Fatto,
+        "gia" => UpdatePhase.GiaAggiornata,
+        "errore" => UpdatePhase.Errore,
+        _ => null,
+    };
+
+    /// <summary>La riga della barra: «Scarico la 2.6.0… 45%», «Gira la 2.6.0», ecc.</summary>
+    public static string StatusLine(RemoteUpdateStatus s) => s.Phase switch
+    {
+        UpdatePhase.Controllo => "Controllo l'ultima versione…",
+        UpdatePhase.Scarico => $"Scarico la {s.Version}… {s.Percent}%",
+        UpdatePhase.Verifica => $"Verifico l'impronta della {s.Version}…",
+        UpdatePhase.Installo => $"Installo la {s.Version} (la VPN si ferma qualche secondo)…",
+        UpdatePhase.Conferma => $"La {s.Version} è pronta: Android chiede un tocco sul telefono.",
+        UpdatePhase.Fatto => $"Fatto: gira la {s.Version}.",
+        UpdatePhase.GiaAggiornata => $"Già aggiornata: gira la {s.Version}.",
+        _ => "Non riuscito" + (s.Text.Length > 0 ? ": " + s.Text : "."),
+    };
+
+    /// <summary>Quanto è piena la barra: lo scaricamento è la parte lunga (5-85%), poi verifica e installazione.</summary>
+    public static int Overall(RemoteUpdateStatus s) => s.Phase switch
+    {
+        UpdatePhase.Controllo => 2,
+        UpdatePhase.Scarico => 5 + s.Percent * 80 / 100,
+        UpdatePhase.Verifica => 88,
+        UpdatePhase.Installo => 93,
+        UpdatePhase.Conferma => 95,
+        _ => 100,
+    };
+
+    public static bool IsFinal(UpdatePhase p) => p is UpdatePhase.Fatto or UpdatePhase.GiaAggiornata or UpdatePhase.Errore or UpdatePhase.Conferma;
+
+    /// <summary>Il passo dello scaricamento si manda solo ogni 10% (sono messaggi sul server).</summary>
+    public static bool WorthSending(RemoteUpdateStatus? last, RemoteUpdateStatus now) =>
+        last is null || last.Phase != now.Phase || last.Version != now.Version || now.Percent / 10 != last.Percent / 10;
 
     /// <summary>Il contenuto del comando: solo una riga leggibile (chi lo riceve non ne usa il contenuto).</summary>
     public static byte[] Body(string from) => new UTF8Encoding(false).GetBytes("aggiorna marshmelloVPN all'ultima versione (" + from + ")\n");

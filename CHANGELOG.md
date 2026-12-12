@@ -1,5 +1,14 @@
 # Novità di marshmelloVPN
 
+## 2.7.0
+
+**Aggiornamento da lontano: barra, versione confermata e pulsante sulla riga**
+- Nella plancia c'è la colonna «Aggiornamento»: clic su «⟳ Aggiorna» nella riga di un tuo dispositivo e parte.
+- La colonna e una finestrella in basso a destra mostrano a che punto è: controllo, scarico con la percentuale, verifica,
+  installazione. Alla fine «Fatto: gira la 2.7.0», mandato dal programma nuovo appena parte sul PC aggiornato: è la
+  versione che gira davvero.
+- Funziona con i PC dalla 2.7.0 e con i telefoni dalla 1.4.0.
+
 ## 2.6.0
 
 **Aggiornare gli altri dispositivi da qui**

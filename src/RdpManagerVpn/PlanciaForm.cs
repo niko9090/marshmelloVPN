@@ -197,6 +197,7 @@ internal sealed class PlanciaForm : Form
         _list.Columns.Add("Nome di rete", LogicalToDeviceUnits(175));
         _list.Columns.Add("Indirizzo VPN", LogicalToDeviceUnits(105));
         _list.Columns.Add("Stato", LogicalToDeviceUnits(135));
+        _list.Columns.Add("Aggiornamento", LogicalToDeviceUnits(190));
         _list.Columns.Add("Ultimo contatto", LogicalToDeviceUnits(125));
         _list.Columns.Add("Account", LogicalToDeviceUnits(140));
         _list.SmallImageList = Dots(LogicalToDeviceUnits(22));
@@ -324,7 +325,30 @@ internal sealed class PlanciaForm : Form
         };
         _search.TextChanged += (_, _) => FillList();
         _list.SelectedIndexChanged += (_, _) => UpdateActions();
-        _list.DoubleClick += (_, _) => { if (_rdp.Enabled) OpenRemoteDesktop(); };
+        _list.DoubleClick += (_, _) => { if (_rdp.Enabled && !_updateCellClicked) OpenRemoteDesktop(); };
+        // il pulsante rapido «⟳ Aggiorna» sulla riga (colonna «Aggiornamento»)
+        _list.MouseClick += async (_, e) =>
+        {
+            _updateCellClicked = false;
+            var hit = _list.HitTest(e.Location);
+            if (e.Button != MouseButtons.Left || hit.Item?.Tag is not VpnDashboardRow row || hit.SubItem is null
+                || hit.Item.SubItems.IndexOf(hit.SubItem) != UpdateColumn || !CanUpdate(row))
+                return;
+            _updateCellClicked = true;
+            if (RemoteUpdateTracker.Get(row.Device) is { Final: false })
+                return; // già in corso
+            await SendRemoteUpdatesAsync([row]);
+        };
+        _list.MouseMove += (_, e) =>
+        {
+            var hit = _list.HitTest(e.Location);
+            bool onButton = hit.Item?.Tag is VpnDashboardRow r && hit.SubItem is not null
+                && hit.Item.SubItems.IndexOf(hit.SubItem) == UpdateColumn && CanUpdate(r);
+            _list.Cursor = onButton ? Cursors.Hand : Cursors.Default;
+        };
+        Action trackerChanged = () => { if (!IsDisposed) RefreshUpdateCells(); };
+        RemoteUpdateTracker.Changed += trackerChanged;
+        FormClosed += (_, _) => RemoteUpdateTracker.Changed -= trackerChanged;
         _list.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter && _rdp.Enabled)
@@ -578,6 +602,7 @@ internal sealed class PlanciaForm : Form
                 item.SubItems.Add(row.Address.Length > 0 ? VpnHostNames.HostNameFor(row.Device) : "");
                 item.SubItems.Add(row.Address);
                 item.SubItems.Add(row.StateText);
+                item.SubItems.Add(UpdateCellText(row));
                 item.SubItems.Add(row.LastContactText);
                 item.SubItems.Add(row.Owner ?? "");
                 if (mine)
@@ -802,6 +827,28 @@ internal sealed class PlanciaForm : Form
         FillList();
     }
 
+    private const int UpdateColumn = 4;
+    private bool _updateCellClicked;
+
+    private bool CanUpdate(VpnDashboardRow row) => PlanciaModel.IsMine(row, _net.Account.Username) && !PlanciaModel.IsThisPc(row, _host.MyAddress);
+
+    /// <summary>La cella «Aggiornamento»: il pulsante, o a che punto è («Scarico la 2.6.0… 45%», «Fatto: gira la 2.6.0»).</summary>
+    private string UpdateCellText(VpnDashboardRow row)
+    {
+        if (!CanUpdate(row))
+            return "";
+        if (RemoteUpdateTracker.Get(row.Device) is { } e)
+            return e.Final ? (e.Failed ? "⚠ " : "✓ ") + e.Line + "   ⟳" : $"{e.Overall}%  {e.Line}";
+        return "⟳ Aggiorna";
+    }
+
+    private void RefreshUpdateCells()
+    {
+        foreach (ListViewItem item in _list.Items)
+            if (item.Tag is VpnDashboardRow row && item.SubItems.Count > UpdateColumn)
+                item.SubItems[UpdateColumn].Text = UpdateCellText(row);
+    }
+
     /// <summary>Gli altri dispositivi del proprio account (accesi o no: chi è spento lo farà alla prossima accensione).</summary>
     private List<VpnDashboardRow> UpdateTargets() =>
         _rows.Where(r => PlanciaModel.IsMine(r, _net.Account.Username) && !PlanciaModel.IsThisPc(r, _host.MyAddress)).ToList();
@@ -836,6 +883,7 @@ internal sealed class PlanciaForm : Form
                 {
                     await _net.SendUpdateCommandAsync(row.Device, _closing.Token);
                     sent++;
+                    RemoteUpdateTracker.Requested(row.Device, row.Name);
                 }
                 catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
                                                or HttpRequestException or IOException)

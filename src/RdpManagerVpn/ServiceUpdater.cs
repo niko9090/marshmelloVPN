@@ -66,17 +66,33 @@ internal sealed class ServiceUpdater(string programData, string exeDirectory, Ac
         using var http = new HttpClient();
         var folder = Path.Combine(exeDirectory, "aggiornamento");
         var updater = new SelfUpdater(http, AppInfo.Version, folder, new DirectInstallerLauncher(log));
+        _lastWritten = null;
+        Progress(UpdatePhase.Controllo, 0, AppInfo.VersionText);
         var check = await updater.CheckAsync();
         if (check is not { Status: UpdateCheckStatus.NewerAvailable, Release: { } release })
         {
-            Fail(check.Status == UpdateCheckStatus.UpToDate
-                ? $"È già installata l'ultima versione ({AppInfo.VersionText})."
-                : "GitHub non risponde: riprova più tardi.");
+            if (check.Status == UpdateCheckStatus.UpToDate)
+            {
+                Progress(UpdatePhase.GiaAggiornata, 100, AppInfo.VersionText);
+                log($"Aggiornamento non necessario: è già installata l'ultima versione ({AppInfo.VersionText}).");
+                return;
+            }
+            Fail("GitHub non risponde: riprova più tardi.");
             return;
         }
         var reopen = Path.Combine(DataDirectory, RemoteUpdate.ReopenFileName);
         File.WriteAllText(reopen, RemoteUpdate.Stamp(DateTime.UtcNow));
-        var result = await updater.DownloadAndInstallAsync(release);
+        var target = release.Version.ToString(3);
+        var steps = new SyncStep(step => Progress(step.Stage switch
+        {
+            UpdateStage.Scaricamento => UpdatePhase.Scarico,
+            UpdateStage.Verifica => UpdatePhase.Verifica,
+            UpdateStage.Controllo => UpdatePhase.Controllo,
+            _ => UpdatePhase.Installo,
+        }, (int)(step.Fraction * 100), target));
+        var result = await updater.DownloadAndInstallAsync(release, steps);
+        if (result.Status == SelfUpdateStatus.Started)
+            Progress(UpdatePhase.Installo, 100, target);
         if (result.Status != SelfUpdateStatus.Started)
         {
             TryDelete(reopen);
@@ -86,8 +102,33 @@ internal sealed class ServiceUpdater(string programData, string exeDirectory, Ac
         log($"Installer di marshmelloVPN {result.Version?.ToString(3)} avviato dal servizio: ferma il servizio, aggiorna i file e lo riavvia.");
     }
 
+    private RemoteUpdateStatus? _lastWritten;
+
+    /// <summary>A che punto è, per l'icona che lo inoltra a chi l'ha chiesto (lo scaricamento solo ogni 10%).</summary>
+    private void Progress(UpdatePhase phase, int percent, string version)
+    {
+        var now = new RemoteUpdateStatus(phase, percent, version);
+        if (!RemoteUpdate.WorthSending(_lastWritten, now))
+            return;
+        _lastWritten = now;
+        try
+        {
+            File.WriteAllText(Path.Combine(DataDirectory, RemoteUpdate.ProgressFileName),
+                RemoteUpdate.Stamp(DateTime.UtcNow, RemoteUpdate.StatusBody(phase, percent, version)));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private sealed class SyncStep(Action<UpdateStep> report) : IProgress<UpdateStep>
+    {
+        public void Report(UpdateStep value) => report(value);
+    }
+
     private void Fail(string why)
     {
+        Progress(UpdatePhase.Errore, 100, AppInfo.VersionText);
         log("Aggiornamento chiesto da un altro dispositivo non riuscito: " + why);
         try
         {

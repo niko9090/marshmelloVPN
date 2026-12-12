@@ -139,7 +139,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _icon.ContextMenuStrip = menu;
         _icon.Visible = true;
         _icon.DoubleClick += (_, _) => ShowPlancia();
-        _timer.Tick += (_, _) => Refresh();
+        _timer.Tick += async (_, _) => { Refresh(); await ReplyAfterRemoteUpdateAsync(); }; // l'avanzamento esce ogni 2 s
         _timer.Start();
         // aggiornamenti: un controllo poco dopo l'avvio, poi ogni 12 ore (il timer guarda ogni minuto se è ora)
         _icon.BalloonTipClicked += (_, _) => { var action = _balloonAction; _balloonAction = null; action?.Invoke(); };
@@ -411,17 +411,30 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     /// </summary>
     private async Task OnRemoteUpdateAsync(IncomingFile file, CancellationToken ct)
     {
-        await _net.TakeCommandAsync(file, ct);
+        var body = await _net.TakeCommandAsync(file, ct);
+        if (RemoteUpdate.IsStatus(file))
+        {
+            // un altro dispositivo dice a che punto è l'aggiornamento chiesto da qui: barra e colonna della plancia
+            if (RemoteUpdate.ParseStatus(body) is { } status)
+                RemoteUpdateTracker.Report(file.From, status);
+            return;
+        }
         var me = await _net.MyDeviceNameAsync(ct);
+        await TrySendStatusAsync(file.From, RemoteUpdate.StatusBody(UpdatePhase.Controllo, 0, AppInfo.VersionText), ct);
         var check = await _updater.CheckAsync(ct);
         if (check is not { Status: UpdateCheckStatus.NewerAvailable, Release: { } release })
         {
-            var reply = check.Status == UpdateCheckStatus.UpToDate
+            var upToDate = check.Status == UpdateCheckStatus.UpToDate;
+            await TrySendStatusAsync(file.From, upToDate
+                ? RemoteUpdate.StatusBody(UpdatePhase.GiaAggiornata, 100, AppInfo.VersionText)
+                : RemoteUpdate.StatusBody(UpdatePhase.Errore, 100, AppInfo.VersionText, "GitHub non risponde: riprova più tardi."), ct);
+            var reply = upToDate
                 ? RemoteUpdate.UpToDateReply(me, AppInfo.Version)
                 : RemoteUpdate.CheckFailedReply(me, "GitHub non risponde: riprova più tardi.");
             await TrySendTextAsync(file.From, reply, ct);
             return;
         }
+        _lastRelayed = null;
         var now = DateTime.UtcNow;
         Directory.CreateDirectory(AppPaths.DataFolder);
         File.WriteAllText(Path.Combine(AppPaths.DataFolder, RemoteUpdate.ReplyFileName), RemoteUpdate.Stamp(now, RemoteUpdate.ReplyText(file.From, release.Version)));
@@ -460,8 +473,13 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
                 return;
             }
             string? text = null;
+            string? status = null;
             if (AppInfo.Version >= pending.Target)
+            {
+                // è il programma nuovo che parla: la versione è quella che gira davvero
                 text = RemoteUpdate.UpdatedReply(await _net.MyDeviceNameAsync(), AppInfo.Version);
+                status = RemoteUpdate.StatusBody(UpdatePhase.Fatto, 100, AppInfo.VersionText);
+            }
             else
             {
                 var failedPath = Path.Combine(ClientPaths.DataDirectory(_programData), RemoteUpdate.FailedFileName);
@@ -469,9 +487,16 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
                     && RemoteUpdate.ReadStamp(File.ReadAllText(failedPath), now, RemoteUpdate.ReplyMaxAge) is { } why)
                 {
                     text = RemoteUpdate.FailedReply(await _net.MyDeviceNameAsync(), why);
+                    status = RemoteUpdate.StatusBody(UpdatePhase.Errore, 100, AppInfo.VersionText, why);
                     ShowBalloon(text, null, ToolTipIcon.Warning);
                 }
+                else if (await RelayProgressAsync(pending.Requester, replyPath, now) is UpdatePhase.GiaAggiornata)
+                {
+                    text = RemoteUpdate.UpToDateReply(await _net.MyDeviceNameAsync(), AppInfo.Version);
+                }
             }
+            if (status is not null)
+                await TrySendStatusAsync(pending.Requester, status, CancellationToken.None);
             if (text is not null && await TrySendTextAsync(pending.Requester, text, CancellationToken.None))
                 File.Delete(replyPath);
         }
@@ -483,6 +508,36 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         finally
         {
             _replying = false;
+        }
+    }
+
+    private string? _lastRelayed;
+
+    /// <summary>Inoltra a chi ha chiesto l'aggiornamento il passo scritto dal servizio (se è nuovo); restituisce la fase.</summary>
+    private async Task<UpdatePhase?> RelayProgressAsync(string to, string replyPath, DateTime nowUtc)
+    {
+        var path = Path.Combine(ClientPaths.DataDirectory(_programData), RemoteUpdate.ProgressFileName);
+        if (!File.Exists(path) || File.GetLastWriteTimeUtc(path) < File.GetLastWriteTimeUtc(replyPath))
+            return null;
+        var content = File.ReadAllText(path);
+        if (RemoteUpdate.ReadStamp(content, nowUtc, RemoteUpdate.ReplyMaxAge) is not { } body || RemoteUpdate.ParseStatus(body) is not { } status)
+            return null;
+        if (content != _lastRelayed && await TrySendStatusAsync(to, body, CancellationToken.None))
+            _lastRelayed = content;
+        return status.Phase;
+    }
+
+    private async Task<bool> TrySendStatusAsync(string to, string body, CancellationToken ct)
+    {
+        try
+        {
+            await _net.SendUpdateStatusAsync(to, body, ct);
+            return true;
+        }
+        catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
+                                       or HttpRequestException or IOException or ArgumentException)
+        {
+            return false;
         }
     }
 

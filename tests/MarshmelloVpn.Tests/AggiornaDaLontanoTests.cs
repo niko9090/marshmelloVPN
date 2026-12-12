@@ -45,6 +45,35 @@ public class AggiornaDaLontanoTests
     }
 
     [Fact]
+    public void Avanzamento_VaEViene_ConBarraEVersione()
+    {
+        var body = RemoteUpdate.StatusBody(UpdatePhase.Scarico, 45, "2.6.0");
+        var s = RemoteUpdate.ParseStatus(body)!;
+        Assert.Equal(new RemoteUpdateStatus(UpdatePhase.Scarico, 45, "2.6.0", ""), s);
+        Assert.Equal("Scarico la 2.6.0… 45%", RemoteUpdate.StatusLine(s));
+        Assert.Equal(41, RemoteUpdate.Overall(s));
+        var done = RemoteUpdate.ParseStatus(RemoteUpdate.StatusBody(UpdatePhase.Fatto, 100, "2.6.0"))!;
+        Assert.Equal("Fatto: gira la 2.6.0.", RemoteUpdate.StatusLine(done));
+        Assert.True(RemoteUpdate.IsFinal(done.Phase));
+        var err = RemoteUpdate.ParseStatus(RemoteUpdate.StatusBody(UpdatePhase.Errore, 100, "2.5.0", "rete | giù\n"))!;
+        Assert.Equal("rete | giù", err.Text);
+        Assert.Null(RemoteUpdate.ParseStatus("boh|1|2"));
+        Assert.Null(RemoteUpdate.ParseStatus(""));
+        Assert.True(RemoteUpdate.IsControl(Cmd() with { FileName = RemoteUpdate.StatusFileName }));
+        Assert.False(RemoteUpdate.IsCommand(Cmd() with { FileName = RemoteUpdate.StatusFileName }));
+    }
+
+    [Fact]
+    public void Avanzamento_LoScaricamentoSiMandaOgni10Percento()
+    {
+        var a = new RemoteUpdateStatus(UpdatePhase.Scarico, 11, "2.6.0");
+        Assert.True(RemoteUpdate.WorthSending(null, a));
+        Assert.False(RemoteUpdate.WorthSending(a, a with { Percent = 19 }));
+        Assert.True(RemoteUpdate.WorthSending(a, a with { Percent = 20 }));
+        Assert.True(RemoteUpdate.WorthSending(a, a with { Phase = UpdatePhase.Verifica }));
+    }
+
+    [Fact]
     public void Testi()
     {
         Assert.Equal("PC-FISSO: marshmelloVPN aggiornata alla 2.6.0.", RemoteUpdate.UpdatedReply("PC-FISSO", new Version(2, 6, 0, 0)));

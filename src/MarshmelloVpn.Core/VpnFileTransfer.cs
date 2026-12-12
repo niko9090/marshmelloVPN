@@ -368,7 +368,7 @@ public sealed class IncomingFilesCoordinator(
             {
                 if (ct.IsCancellationRequested || !_handled.Add(file.Id))
                     continue;
-                if (command is not null && RemoteUpdate.IsCommand(file))
+                if (command is not null && RemoteUpdate.IsControl(file))
                 {
                     // «Aggiorna marshmelloVPN» da un altro dispositivo dell'account: niente domande, niente file salvato
                     try

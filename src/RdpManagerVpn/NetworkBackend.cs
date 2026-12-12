@@ -191,14 +191,29 @@ internal sealed class NetworkBackend
     /// <summary>Il nome di questo PC nell'account (quello che vedono gli altri dispositivi).</summary>
     public Task<string> MyDeviceNameAsync(CancellationToken ct = default) => DeviceNameAsync(ct);
 
-    /// <summary>Ritira dal server un comando (lo toglie da lì) senza tenerne il contenuto.</summary>
-    public async Task TakeCommandAsync(IncomingFile file, CancellationToken ct = default)
+    /// <summary>Un passo dell'aggiornamento a chi l'ha chiesto (viaggia come file <see cref="RemoteUpdate.StatusFileName"/>).</summary>
+    public async Task SendUpdateStatusAsync(string to, string body, CancellationToken ct = default)
+    {
+        var device = await DeviceNameAsync(ct);
+        var bytes = new System.Text.UTF8Encoding(false).GetBytes(body);
+        await CallAsync(async (token, c) =>
+        {
+            using var stream = new MemoryStream(bytes, writable: false);
+            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
+            await client.SendAsync(token, to, RemoteUpdate.StatusFileName, stream, c);
+            return true;
+        }, ct);
+    }
+
+    /// <summary>Ritira dal server un comando o un avanzamento (lo toglie da lì) e ne restituisce il testo (piccolo).</summary>
+    public async Task<string> TakeCommandAsync(IncomingFile file, CancellationToken ct = default)
     {
         var folder = Path.Combine(Path.GetTempPath(), "marshmelloVPN-comandi", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try
         {
-            await AcceptAsync(file, folder, ct);
+            var path = await AcceptAsync(file, folder, ct);
+            return new FileInfo(path).Length <= RemoteUpdate.MaxBytes ? await File.ReadAllTextAsync(path, ct) : "";
         }
         finally
         {
