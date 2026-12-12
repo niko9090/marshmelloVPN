@@ -33,7 +33,10 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private readonly IncomingFilesCoordinator _incoming;
     private readonly NetworkWatcher _watcher;
     private readonly System.Windows.Forms.Timer _watchTimer = new() { Interval = (int)NetworkWatcher.Interval.TotalMilliseconds };
-    private readonly System.Windows.Forms.Timer _filesTimer = new() { Interval = VpnDashboardModel.RefreshSeconds * 1000 };
+    private readonly System.Windows.Forms.Timer _filesTimer = new() { Interval = VpnFileModel.CheckSeconds * 1000 };
+    private readonly ToolStripMenuItem _messagesItem = new("Messaggi ricevuti…");
+    private readonly ReceivedMessages _messages = new(ReceivedMessages.DefaultPath);
+    private MessagesForm? _messagesForm;
     private readonly Control _invoker = new();
     private readonly EventWaitHandle _planciaSignal = PlanciaSignal.Create();
     private readonly RegisteredWaitHandle _planciaWait;
@@ -91,8 +94,9 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             async (file, ct) =>
             {
                 var content = await _net.ReceiveTextAsync(file, ct);
-                using var form = new TextMessageForm(VpnTextMessage.Title(file), content);
-                form.ShowDialog();
+                // come una chat: in basso a destra, senza prendere la tastiera, e resta nei «Messaggi ricevuti»
+                ShowMessages(_messages.Add(new ReceivedMessage(DateTimeOffset.Now, file.From, content)), activate: false);
+                System.Media.SystemSounds.Asterisk.Play();
             });
         // la password salvata non vale più: un fumetto una volta sola; la plancia, aperta, mostra il riquadro di accesso
         _net.PasswordStopped += text => { if (!_invoker.IsDisposed) _invoker.BeginInvoke(() => ShowBalloon(text, ShowPlancia, ToolTipIcon.Warning)); };
@@ -116,7 +120,8 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         loadConfigItem.Click += (_, _) => LoadConfigFile();
         _planciaItem.Font = new Font(menu.Font, FontStyle.Bold);
         _planciaItem.Click += (_, _) => ShowPlancia();
-        menu.Items.AddRange([_planciaItem, new ToolStripSeparator(), _statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
+        _messagesItem.Click += (_, _) => ShowMessages(_messages.Load(), activate: true);
+        menu.Items.AddRange([_planciaItem, _messagesItem, new ToolStripSeparator(), _statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
             _autoStartItem, _reconnectItem, _exitItem, _httpsItem, new ToolStripSeparator(), _receiveItem, _askItem, new ToolStripSeparator(),
             _updateItem, new ToolStripSeparator(),
             new ToolStripMenuItem("Esci", null, (_, _) => ExitApp())]);
@@ -138,7 +143,8 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         // aggiornamenti: un controllo poco dopo l'avvio, poi ogni 12 ore (il timer guarda ogni minuto se è ora)
         _icon.BalloonTipClicked += (_, _) => { var action = _balloonAction; _balloonAction = null; action?.Invoke(); };
         _icon.BalloonTipClosed += (_, _) => _balloonAction = null;
-        // file in arrivo dagli altri PC dell'account: ogni 30 secondi (anche a plancia chiusa)
+        // file e testi in arrivo dagli altri dispositivi dell'account: ogni pochi secondi (anche a plancia chiusa), così
+        // un testo mandato dal telefono compare quasi subito e non dopo mezzo minuto
         _filesTimer.Tick += async (_, _) => { _net.Reload(); await _incoming.CheckAsync(); };
         _filesTimer.Start();
         // occhiata alla rete ogni minuto: avvisi dei PC seguiti, nomi .vpn, come accendere i PC spenti
@@ -364,6 +370,17 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _sendTo.FormClosed += (_, _) => _sendTo = null;
         _sendTo.Show();
         _sendTo.Activate();
+    }
+
+    /// <summary>I testi ricevuti: una sola finestra in basso a destra, che si aggiorna a ogni messaggio nuovo.</summary>
+    private void ShowMessages(IReadOnlyList<ReceivedMessage> messages, bool activate)
+    {
+        if (_messagesForm is not { IsDisposed: false })
+        {
+            _messagesForm = new MessagesForm(_messages);
+            _messagesForm.FormClosed += (_, _) => _messagesForm = null;
+        }
+        _messagesForm.ShowMessages(messages, activate);
     }
 
     /// <summary>«Cartella dei file ricevuti…»: dove salvare i file che arrivano (scegliere «Download» rimette il predefinito).</summary>
@@ -637,6 +654,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _planciaWait.Unregister(null);
         _planciaSignal.Dispose();
         _sendTo?.Close();
+        _messagesForm?.Close();
         _sendWait.Unregister(null);
         _sendSignal.Dispose();
         _filesTimer.Stop();

@@ -14,7 +14,13 @@
   predefinito). Se la cartella scelta non è raggiungibile (disco tolto) si torna a «Download», così il file non si perde.
 - **Niente più «Accetta»**: i file in arrivo (arrivano solo dai dispositivi del tuo account) si salvano da soli nella
   cartella dei ricevuti, come sul telefono. Un fumetto dice chi ha mandato cosa e dove è stato salvato (un clic apre la
-  cartella). Se in quel momento il server non risponde, l'icona riprova da sola ogni 30 secondi.
+  cartella). Se in quel momento il server non risponde, l'icona riprova da sola dopo pochi secondi.
+- **I testi ricevuti compaiono come una chat, in basso a destra, e non si perdono più.** Prima si apriva una finestra al
+  centro dello schermo che prendeva la tastiera: bastava un Invio battuto in quel momento per chiuderla, e il testo era
+  perso. Ora la finestra compare senza prendere la tastiera, non si chiude con Invio o Esc, resta finché non la chiudi, e
+  i messaggi si ritrovano dal menu dell'icona → «Messaggi ricevuti…» (gli ultimi 50, per 30 giorni, salvati cifrati; con
+  «Copia l'ultimo» e «Svuota»).
+- File e testi arrivano quasi subito: l'icona controlla ogni 5 secondi invece che ogni 30.
 - Chi preferisce decidere file per file accende dal menu dell'icona «Chiedi prima di salvare i file in arrivo»: torna
   l'avviso con Accetta / Rifiuta / Più tardi, e in più «Accetta in un'altra cartella…» per quel solo file.
 - Quando è aperto RdpManager con lo stesso account, i file in arrivo li presenta ancora lui (con il suo avviso e la sua

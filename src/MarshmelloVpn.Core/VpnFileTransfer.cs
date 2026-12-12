@@ -199,6 +199,12 @@ public static class VpnFileModel
 
     public static string Title => "File in arrivo";
 
+    /// <summary>
+    /// Ogni quanti secondi l'icona chiede al server se c'è qualcosa in arrivo. Fino alla 2.4.2 erano 30 (quelli dell'elenco
+    /// dei PC): un testo mandato dal telefono compariva anche mezzo minuto dopo. È una richiesta piccola al server.
+    /// </summary>
+    public const int CheckSeconds = 5;
+
     public static string PromptText(IncomingFile f) =>
         $"{f.From} vuole inviarti il file «{f.FileName}» ({FormatSize(f.Size)}).";
 
@@ -395,7 +401,7 @@ public sealed class IncomingFilesCoordinator(
                     if (decision is { Choice: IncomingFileChoice.Accept, Automatic: true } && ex is SyncUnreachableException or HttpRequestException)
                     {
                         // Salvataggio automatico e server che non risponde: il file è ancora sul server, si riprova da soli al
-                        // prossimo giro (30 secondi) e lo si dice una volta sola.
+                        // prossimo giro (pochi secondi) e lo si dice una volta sola.
                         _handled.Remove(file.Id);
                         if (_retrying.Add(file.Id))
                             notify(VpnFileModel.RetryText(file));

@@ -701,9 +701,13 @@ public sealed class FinestreNuoveTests
     {
         OnSta(() =>
         {
-            using (var f = new TextMessageForm("Testo da PC-FISSO", "riga 1\nriga 2"))
+            var nowhere = Path.Combine(Path.GetTempPath(), "mvpn-prova-" + Guid.NewGuid().ToString("N"), "messaggi.dat");
+            using (var f = new MessagesForm(new MarshmelloVpn.Core.ReceivedMessages(nowhere)))
             using (var bmp = new Bitmap(f.Width, f.Height))
+            {
+                f.Fill([new MarshmelloVpn.Core.ReceivedMessage(DateTimeOffset.Now, "PC-FISSO", "riga 1\nriga 2")]);
                 f.DrawToBitmap(bmp, new Rectangle(Point.Empty, f.Size));
+            }
             using var s = new SendTextForm("PC-FISSO", "dagli appunti");
             using var bmp2 = new Bitmap(s.Width, s.Height);
             s.DrawToBitmap(bmp2, new Rectangle(Point.Empty, s.Size));

@@ -101,50 +101,6 @@ internal static class RdpManagerLauncher
     }
 }
 
-/// <summary>Un testo arrivato da un altro PC: si legge e si copia negli appunti.</summary>
-internal sealed class TextMessageForm : Form
-{
-    private readonly TextBox _text = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = Color.White };
-
-    public TextMessageForm(string title, string text)
-    {
-        Text = title;
-        Font = new Font("Segoe UI", 10f);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(560, 380);
-        MinimumSize = new Size(400, 260);
-        Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice, brand: true);
-        ShowInTaskbar = true;
-        TopMost = true;
-        _text.Text = text.ReplaceLineEndings("\r\n");
-        var copy = new Button { Text = "Copia negli appunti", AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
-        var close = new Button { Text = "Chiudi", AutoSize = true, Padding = new Padding(10, 4, 10, 4), DialogResult = DialogResult.Cancel };
-        copy.Click += (_, _) =>
-        {
-            try
-            {
-                Clipboard.SetText(text);
-                DialogResult = DialogResult.OK;
-                Close();
-            }
-            catch (System.Runtime.InteropServices.ExternalException)
-            {
-                MessageBox.Show(this, "Gli appunti sono occupati da un altro programma: riprova.", "marshmelloVPN", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-        };
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10) };
-        buttons.Controls.AddRange([close, copy]);
-        var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 12, 12, 0) };
-        host.Controls.Add(_text);
-        Controls.Add(host);
-        Controls.Add(buttons);
-        AcceptButton = copy;
-        CancelButton = close;
-        Shown += (_, _) => { copy.Focus(); Activate(); };
-    }
-}
-
 /// <summary>«Invia testo…»: scrive (o incolla) un testo breve da mandare a un altro PC; si apre con gli appunti già dentro.</summary>
 internal sealed class SendTextForm : Form
 {
