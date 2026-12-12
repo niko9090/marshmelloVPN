@@ -46,7 +46,24 @@ internal static class Program
             return IsAdministrator() ? ClientProfileInstaller.RunApplyCommand(args[1], exePath, programData) : 5;
 
         // «--configura <file>» (lo usa l'installer) o un file .rdpmconfig come argomento (doppio clic): si applica e si mostra il riepilogo.
-        string? configFile = args.Length > 1 && args[0].Equals(ConfigureArg, StringComparison.OrdinalIgnoreCase)
+        // «--invia <file…>» (voce «marshmelloVPN» di «Invia a» in Esplora file): i file scelti si lasciano all'icona, che chiede
+        // a quale PC mandarli. Viene prima del file di configurazione: un .rdpmconfig mandato così si invia, non si applica.
+        var sendFiles = MarshmelloVpn.Core.SendToRequest.Parse(args);
+        if (sendFiles is { Count: > 0 })
+        {
+            try
+            {
+                MarshmelloVpn.Core.SendToRequest.Write(MarshmelloVpn.Core.SendToRequest.InboxFolder(MarshmelloVpn.Core.AppPaths.DataFolder), sendFiles);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                MessageBox.Show("Non riesco a preparare l'invio: " + ex.Message, "marshmelloVPN", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return 1;
+            }
+        }
+
+        string? configFile = sendFiles is not null ? null
+            : args.Length > 1 && args[0].Equals(ConfigureArg, StringComparison.OrdinalIgnoreCase)
             ? args[1]
             : MarshmelloVpn.Core.RdpmConfigFile.FindArgument(args);
         if (configFile is not null)
@@ -66,7 +83,9 @@ internal static class Program
         if (!first)
         {
             // l'icona c'è già: aperto dall'utente (menu Start, RdpManager) si chiede all'icona di mostrare la plancia
-            if (!atLogon && !afterUpdate)
+            if (sendFiles is { Count: > 0 })
+                SendToSignal.TrySignal(); // la richiesta è già scritta: l'icona apre «Invia a…»
+            else if (!atLogon && !afterUpdate)
                 PlanciaSignal.TrySignal();
             return 0;
         }
@@ -77,7 +96,9 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new TrayApp(programData, exePath, atLogon ? TrayStart.Silent : afterUpdate ? TrayStart.AfterUpdate : TrayStart.OpenPlancia));
+        // partita da «Invia a»: niente plancia, l'icona apre da sola la finestra «Invia a…» con la richiesta appena scritta
+        bool forSend = sendFiles is { Count: > 0 };
+        Application.Run(new TrayApp(programData, exePath, atLogon || forSend ? TrayStart.Silent : afterUpdate ? TrayStart.AfterUpdate : TrayStart.OpenPlancia));
         return 0;
     }
 
@@ -127,6 +148,7 @@ internal static class Program
                 catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
                 {
                 }
+                SendToShortcut.TryRemove(); // voce «marshmelloVPN» in «Invia a» dell'utente che esegue il comando
                 if (args.Skip(1).Any(a => a.Equals(RemoveAllArg, StringComparison.OrdinalIgnoreCase)))
                 {
                     // i nomi .vpn nel file hosts (il servizio li toglie quando si ferma; questo per un arresto brusco)

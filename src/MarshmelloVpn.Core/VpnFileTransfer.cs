@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace MarshmelloVpn.Core;
@@ -225,12 +226,83 @@ public static class VpnFileModel
         _ => "Download non riuscito: " + ex.Message,
     };
 
-    /// <summary>Cartella proposta per il salvataggio: Scaricati dell'utente (se non esiste, il profilo).</summary>
-    public static string DefaultFolder()
+    /// <summary>
+    /// Cartella predefinita dei file ricevuti: «Download» dell'utente, chiesta a Windows. Vale anche quando la cartella è
+    /// stata spostata su un altro disco: fino alla 2.4.2 si usava sempre «profilo\Downloads», che su quei PC non esiste, e
+    /// i file finivano nella cartella del profilo. Se Windows non la dice: «profilo\Downloads» (se non esiste, il profilo).
+    /// </summary>
+    public static string DefaultFolder() =>
+        DefaultFolder(KnownDownloads.Find(), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Directory.Exists);
+
+    internal static string DefaultFolder(string? known, string home, Func<string, bool> exists)
     {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(known))
+            return known;
         var downloads = Path.Combine(home, "Downloads");
-        return Directory.Exists(downloads) || home.Length == 0 ? downloads : home;
+        return exists(downloads) || home.Length == 0 ? downloads : home;
+    }
+
+    /// <summary>
+    /// Dove si salvano i file ricevuti: la cartella scelta dall'utente («Cartella dei file ricevuti…» nel menu dell'icona),
+    /// altrimenti «Download». Una scelta che non vale più (percorso non completo, disco tolto) non blocca la ricezione: si
+    /// torna a «Download».
+    /// </summary>
+    public static string ReceiveFolder(string? chosen) => ReceiveFolder(chosen, DefaultFolder(), Directory.Exists);
+
+    internal static string ReceiveFolder(string? chosen, string fallback, Func<string, bool> exists)
+    {
+        var s = (chosen ?? "").Trim();
+        if (s.Length == 0)
+            return fallback;
+        try
+        {
+            if (!Path.IsPathFullyQualified(s))
+                return fallback;
+            var full = Path.GetFullPath(s);
+            // la cartella può mancare (la crea il salvataggio), il disco o la condivisione no
+            return Path.GetPathRoot(full) is { Length: > 0 } root && exists(root) ? full : fallback;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return fallback;
+        }
+    }
+
+    /// <summary>La scelta da salvare nelle impostazioni: vuota quando la cartella scelta è proprio «Download».</summary>
+    public static string ReceiveChoice(string picked) => ReceiveChoice(picked, DefaultFolder());
+
+    internal static string ReceiveChoice(string picked, string defaultFolder)
+    {
+        static string Norm(string p) => p.Trim().TrimEnd('\\', '/');
+        return string.Equals(Norm(picked), Norm(defaultFolder), StringComparison.OrdinalIgnoreCase) ? "" : picked.Trim();
+    }
+}
+
+/// <summary>La cartella «Download» dell'utente secondo Windows (FOLDERID_Downloads); null se non si riesce a chiederla.</summary>
+internal static class KnownDownloads
+{
+    private static readonly Guid Downloads = new("374DE290-123F-4565-9164-39C4925E467B");
+    private const uint DontVerify = 0x4000; // KF_FLAG_DONT_VERIFY: il percorso anche se in questo momento non è raggiungibile
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+
+    public static string? Find()
+    {
+        IntPtr p = IntPtr.Zero;
+        try
+        {
+            return SHGetKnownFolderPath(Downloads, DontVerify, IntPtr.Zero, out p) == 0 ? Marshal.PtrToStringUni(p) : null;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+        finally
+        {
+            if (p != IntPtr.Zero)
+                Marshal.FreeCoTaskMem(p);
+        }
     }
 }
 

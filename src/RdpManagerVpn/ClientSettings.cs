@@ -24,6 +24,12 @@ public sealed record ClientSettings
     /// </summary>
     public bool SempreViaHttps { get; init; }
 
+    /// <summary>
+    /// Cartella dove l'icona salva i file ricevuti dagli altri dispositivi («Cartella dei file ricevuti…» nel menu). Vuota
+    /// (predefinito) = «Download» dell'utente. Il servizio non la usa.
+    /// </summary>
+    public string CartellaFileRicevuti { get; init; } = "";
+
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
     /// <summary>File assente, vuoto o rovinato: valori predefiniti (le impostazioni non devono mai impedire l'avvio).</summary>

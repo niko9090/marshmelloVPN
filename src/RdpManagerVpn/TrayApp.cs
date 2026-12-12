@@ -37,6 +37,10 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private readonly Control _invoker = new();
     private readonly EventWaitHandle _planciaSignal = PlanciaSignal.Create();
     private readonly RegisteredWaitHandle _planciaWait;
+    private readonly ToolStripMenuItem _receiveItem = new("Cartella dei file ricevuti…");
+    private readonly EventWaitHandle _sendSignal = SendToSignal.Create();
+    private readonly RegisteredWaitHandle _sendWait;
+    private SendToForm? _sendTo;
     private PlanciaForm? _plancia;
     private Action? _balloonAction;
     private string? _lastSaved;
@@ -68,7 +72,13 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _incoming = new IncomingFilesCoordinator(
             () => _net.Account.SignedIn && !_net.RdpManagerHandlesIncomingFiles(),
             ct => _net.ListIncomingAsync(ct),
-            (file, _) => { _lastSaved = null; return Task.FromResult(IncomingFilePrompt.Ask(file)); },
+            (file, _) =>
+            {
+                _lastSaved = null;
+                // la cartella dei file ricevuti si rilegge a ogni file: vale subito la scelta appena fatta dal menu
+                var folder = VpnFileModel.ReceiveFolder(ClientSettings.Load(ClientPaths.Settings(programData)).CartellaFileRicevuti);
+                return Task.FromResult(IncomingFilePrompt.Ask(file, folder));
+            },
             async (file, folder, ct) => _lastSaved = await _net.AcceptAsync(file, folder, ct),
             (file, ct) => _net.RejectAsync(file, ct),
             text => ShowBalloon(text, _lastSaved is { } saved ? () => OpenFolderOf(saved) : null, ToolTipIcon.Info),
@@ -101,8 +111,11 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _planciaItem.Font = new Font(menu.Font, FontStyle.Bold);
         _planciaItem.Click += (_, _) => ShowPlancia();
         menu.Items.AddRange([_planciaItem, new ToolStripSeparator(), _statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
-            _autoStartItem, _reconnectItem, _exitItem, _httpsItem, new ToolStripSeparator(), _updateItem, new ToolStripSeparator(),
+            _autoStartItem, _reconnectItem, _exitItem, _httpsItem, _receiveItem, new ToolStripSeparator(), _updateItem, new ToolStripSeparator(),
             new ToolStripMenuItem("Esci", null, (_, _) => ExitApp())]);
+        _receiveItem.Click += (_, _) => ChooseReceiveFolder();
+        // la cartella in uso si legge solo quando il menu si apre (un disco di rete lento non deve pesare sul giro dei 2 secondi)
+        menu.Opening += (_, _) => _receiveItem.ToolTipText = "Adesso: " + VpnFileModel.ReceiveFolder(_settings.CartellaFileRicevuti);
         _updateItem.Click += (_, _) => OnUpdateItem();
         _toggleItem.Click += (_, _) => ToggleConnection();
         _autoStartItem.Click += (_, _) => SetAutoStart(!_settings.AvviaConWindows);
@@ -127,6 +140,12 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         // un secondo avvio del programma (menu Start, RdpManager) chiede di aprire la plancia
         _planciaWait = ThreadPool.RegisterWaitForSingleObject(_planciaSignal,
             (_, _) => { if (!_invoker.IsDisposed) _invoker.BeginInvoke(ShowPlancia); }, null, Timeout.Infinite, executeOnlyOnce: false);
+        // «Invia a → marshmelloVPN» di Esplora file: la voce nel menu di questo utente, e le richieste che arrivano da lì
+        // (anche quella che ha fatto partire l'icona adesso: è già nella cartella delle richieste)
+        SendToShortcut.TryEnsure(exePath);
+        _sendWait = ThreadPool.RegisterWaitForSingleObject(_sendSignal,
+            (_, _) => { if (!_invoker.IsDisposed) _invoker.BeginInvoke(OpenPendingSends); }, null, Timeout.Infinite, executeOnlyOnce: false);
+        _invoker.BeginInvoke(OpenPendingSends);
         _updateTimer.Tick += (_, _) => { if (SelfUpdater.IsDue(_lastUpdateCheckUtc, DateTime.UtcNow)) CheckForUpdates(manual: false); };
         _updateTimer.Start();
 
@@ -310,6 +329,48 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _plancia.FormClosed += (_, _) => _plancia = null;
         _plancia.Show();
         _plancia.Activate();
+    }
+
+    /// <summary>«Invia a → marshmelloVPN»: prende le richieste lasciate da Esplora file e chiede a quale PC mandare i file.</summary>
+    private void OpenPendingSends()
+    {
+        var paths = SendToRequest.TakeAll(SendToRequest.InboxFolder(AppPaths.DataFolder), DateTime.UtcNow);
+        if (paths.Count == 0)
+            return;
+        var (files, skipped) = SendToRequest.Split(paths);
+        if (files.Count == 0)
+        {
+            MessageBox.Show(SendToRequest.OnlyFilesText, "marshmelloVPN", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (skipped.Count > 0)
+            ShowBalloon(SendToRequest.OnlyFilesText, null, ToolTipIcon.Info);
+        if (_sendTo is { IsDisposed: false } open)
+        {
+            open.AddFiles(files);
+            open.Activate();
+            return;
+        }
+        _sendTo = new SendToForm(_net, () => _myAddress, files, ShowPlancia, text => ShowBalloon(text, null, ToolTipIcon.Info));
+        _sendTo.FormClosed += (_, _) => _sendTo = null;
+        _sendTo.Show();
+        _sendTo.Activate();
+    }
+
+    /// <summary>«Cartella dei file ricevuti…»: dove salvare i file che arrivano (scegliere «Download» rimette il predefinito).</summary>
+    private void ChooseReceiveFolder()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "Cartella dove salvare i file ricevuti (predefinita: Download)",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = true,
+            SelectedPath = VpnFileModel.ReceiveFolder(_settings.CartellaFileRicevuti),
+        };
+        if (dialog.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+            return;
+        if (Save(_settings with { CartellaFileRicevuti = VpnFileModel.ReceiveChoice(dialog.SelectedPath) }))
+            ShowBalloon("I file ricevuti si salvano in " + VpnFileModel.ReceiveFolder(_settings.CartellaFileRicevuti), null, ToolTipIcon.Info);
     }
 
     private void ShowBalloon(string text, Action? onClick, ToolTipIcon icon, string title = "marshmelloVPN")
@@ -566,6 +627,9 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _plancia?.Close();
         _planciaWait.Unregister(null);
         _planciaSignal.Dispose();
+        _sendTo?.Close();
+        _sendWait.Unregister(null);
+        _sendSignal.Dispose();
         _filesTimer.Stop();
         _filesTimer.Dispose();
         _watchTimer.Stop();

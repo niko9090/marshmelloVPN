@@ -1,5 +1,20 @@
 # Novità di marshmelloVPN
 
+## 2.5.0
+
+**«Invia a → marshmelloVPN» in Esplora file, e i file ricevuti vanno in «Download»**
+- Tasto destro su uno o più file → «Invia a» → **marshmelloVPN**: si apre una piccola finestra con i PC del tuo account,
+  scegli il PC e premi «Invia» (o doppio clic sul PC). Funziona anche a icona chiusa: la accende da sola. La voce la crea
+  l'icona al suo avvio, per l'utente che la usa, e la disinstallazione la toglie. Le cartelle non si inviano: vanno
+  compresse in uno .zip.
+- I file ricevuti si salvano nella cartella «Download» vera dell'utente, chiesta a Windows. Prima si usava sempre
+  `profilo\Downloads`: sui PC dove «Download» è stata spostata su un altro disco quella cartella non esiste e i file
+  finivano nella cartella del profilo (`C:\Users\nome`).
+- La cartella si può cambiare: menu dell'icona → «Cartella dei file ricevuti…» (scegliere di nuovo «Download» rimette il
+  predefinito). Se la cartella scelta non è raggiungibile (disco tolto) si torna a «Download», così il file non si perde.
+- Nell'avviso «File in arrivo» c'è anche «Accetta in un'altra cartella…», per decidere dove salvare quel solo file.
+- Quando è aperto RdpManager con lo stesso account, i file in arrivo li presenta lui (con la sua cartella), come prima.
+
 ## 2.4.2
 
 **«Collegata» ma non passa niente: ora se ne accorge e cambia strada da sola**
