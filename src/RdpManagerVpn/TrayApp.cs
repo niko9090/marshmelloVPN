@@ -70,6 +70,9 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private int _shownPercent = -1;
     private bool _justUpdated;
     private System.Windows.Forms.Timer? _installWatch;
+    private ServiceUpdateWatch? _serviceUpdate; // richiesta lasciata al servizio da questo PC (automatica o «Installa adesso»)
+    private ReleaseInfo? _installWanted; // «Installa adesso» con un trasferimento in corso: parte quando finisce
+    private (string From, Version Target)? _queuedRemote; // richiesta da un altro dispositivo in attesa dei trasferimenti
     private ClientSettings _settings;
     private Icon? _currentIcon;
     private string _lastStateKey = "";
@@ -183,7 +186,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _icon.ContextMenuStrip = menu;
         _icon.Visible = true;
         _icon.DoubleClick += (_, _) => ShowPlancia();
-        _timer.Tick += async (_, _) => { Refresh(); await ReplyAfterRemoteUpdateAsync(); }; // l'avanzamento esce ogni 2 s
+        _timer.Tick += async (_, _) => { Refresh(); PollLocalUpdate(); await ReplyAfterRemoteUpdateAsync(); }; // l'avanzamento esce ogni 2 s
         _timer.Tick += async (_, _) => await _reconfirm.TickAsync(); // guarda se è ora della riconferma (niente rete se non lo è)
         _timer.Start();
         // aggiornamenti: un controllo poco dopo l'avvio, poi ogni 12 ore (il timer guarda ogni minuto se è ora)
@@ -206,7 +209,13 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _sendWait = ThreadPool.RegisterWaitForSingleObject(_sendSignal,
             (_, _) => { if (!_invoker.IsDisposed) _invoker.BeginInvoke(OpenPendingSends); }, null, Timeout.Infinite, executeOnlyOnce: false);
         _invoker.BeginInvoke(OpenPendingSends);
-        _updateTimer.Tick += (_, _) => { if (SelfUpdater.IsDue(_lastUpdateCheckUtc, DateTime.UtcNow)) CheckForUpdates(manual: false); };
+        _updateTimer.Tick += (_, _) =>
+        {
+            if (SelfUpdater.IsDue(_lastUpdateCheckUtc, DateTime.UtcNow))
+                CheckForUpdates(manual: false);
+            else
+                TryAutoInstall(); // versione già trovata, in attesa della fine dei trasferimenti o del servizio acceso
+        };
         _updateTimer.Start();
 
         // all'accesso: se l'utente vuole l'avvio automatico e il servizio è fermo, lo accende
@@ -485,9 +494,26 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         var now = DateTime.UtcNow;
         Directory.CreateDirectory(AppPaths.DataFolder);
         File.WriteAllText(Path.Combine(AppPaths.DataFolder, RemoteUpdate.ReplyFileName), RemoteUpdate.Stamp(now, RemoteUpdate.ReplyText(file.From, release.Version)));
-        File.WriteAllText(Path.Combine(ClientPaths.DataDirectory(_programData), RemoteUpdate.RequestFileName), RemoteUpdate.Stamp(now, file.From));
-        ShowBalloon(RemoteUpdate.StartingNotice(file.From, release.Version), null, ToolTipIcon.Info);
-        // la richiesta la esegue il servizio: se è fermo (VPN spenta) lo si accende, altrimenti aspetterebbe fino alla prossima accensione
+        if (TransfersActive)
+        {
+            // mai durante un trasferimento di file: l'installer chiude l'icona e lo interromperebbe
+            _queuedRemote = (file.From, release.Version);
+            ShowBalloon(RemoteUpdate.WaitingNotice(file.From, release.Version), null, ToolTipIcon.Info);
+            return;
+        }
+        LeaveRemoteRequest(file.From, release.Version);
+    }
+
+    private void LeaveRemoteRequest(string from, Version target)
+    {
+        File.WriteAllText(Path.Combine(ClientPaths.DataDirectory(_programData), RemoteUpdate.RequestFileName), RemoteUpdate.Stamp(DateTime.UtcNow, from));
+        ShowBalloon(RemoteUpdate.StartingNotice(from, target), null, ToolTipIcon.Info);
+        StartServiceIfStopped();
+    }
+
+    /// <summary>La richiesta la esegue il servizio: se è fermo (VPN spenta) lo si accende, altrimenti aspetterebbe fino alla prossima accensione.</summary>
+    private void StartServiceIfStopped()
+    {
         try
         {
             if (ServiceInstalled && _control.Query(ClientPaths.ServiceName) == TunnelState.Spento)
@@ -496,6 +522,116 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {
         }
+    }
+
+    /// <summary>Un invio o una ricezione di file che sta andando (in pausa o fermo non conta: riprende dopo il riavvio).</summary>
+    private bool TransfersActive => _transfers.Snapshot().Any(t => t.State == VpnTransferState.Running);
+
+    private bool ServiceRunning => ServiceInstalled && _control.Query(ClientPaths.ServiceName) == TunnelState.Acceso;
+
+    private LocalUpdateRoute UpdateRoute() =>
+        LocalUpdate.Route(ServiceInstalled, ServiceInstalled ? LocalUpdate.InstalledServiceVersion(ClientPaths.ServiceName) : null);
+
+    /// <summary>
+    /// Versione nuova trovata dal controllo automatico. Con il servizio la si installa senza domande e senza UAC: al massimo
+    /// un tentativo al giorno, mai durante un trasferimento di file, solo col servizio acceso (non si accende la VPN da soli).
+    /// Senza il servizio adatto, il fumetto di prima.
+    /// </summary>
+    private void TryAutoInstall()
+    {
+        if (_available is not { } release || _updating)
+            return;
+        var now = DateTime.UtcNow;
+        switch (LocalUpdate.DecideAuto(UpdateRoute(), ServiceRunning, TransfersActive, LocalUpdate.AttemptedRecently(AppPaths.DataFolder, now, AppInfo.Version)))
+        {
+            case AutoUpdateStep.DiPrima when _notified != release.Version:
+                _notified = release.Version;
+                ShowBalloon($"È disponibile la versione {release.Version.ToString(3)}: fai clic qui per aprire la plancia e installarla.", ShowPlancia, ToolTipIcon.Info);
+                break;
+            case AutoUpdateStep.Chiedi:
+                LocalUpdate.RecordAttempt(AppPaths.DataFolder, now, release.Version);
+                StartServiceUpdate(release, automatic: true);
+                break;
+        }
+    }
+
+    /// <summary>Lascia la richiesta al servizio; la striscia della plancia mostra i suoi passi. Falso se non si può scrivere.</summary>
+    private bool StartServiceUpdate(ReleaseInfo release, bool automatic)
+    {
+        if (ServiceUpdateWatch.Request(ClientPaths.DataDirectory(_programData), DateTime.UtcNow, release.Version, automatic) is not { } watch)
+            return false;
+        _serviceUpdate = watch;
+        _updating = true;
+        _justUpdated = false;
+        _updateItem.Enabled = false;
+        _updateItem.Text = "Aggiornamento in corso…";
+        SetUpdateStep(new UpdateStep(UpdateStage.Controllo, 0, release.Version));
+        return true;
+    }
+
+    /// <summary>Ogni 2 secondi: installazioni in attesa della fine dei trasferimenti, e le notizie del servizio.</summary>
+    private void PollLocalUpdate()
+    {
+        if (_installWanted is { } wanted && !TransfersActive)
+        {
+            _installWanted = null;
+            EndUpdate();
+            InstallUpdate(_available ?? wanted, show: false);
+        }
+        if (_queuedRemote is { } queued && !TransfersActive)
+        {
+            _queuedRemote = null;
+            try
+            {
+                LeaveRemoteRequest(queued.From, queued.Target);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+        if (_serviceUpdate is not { } watch)
+            return;
+        var news = watch.Poll(DateTime.UtcNow);
+        switch (news.Kind)
+        {
+            case ServiceUpdateEventKind.Passo:
+                SetUpdateStep(news.Step);
+                break;
+            case ServiceUpdateEventKind.Installa:
+                SetUpdateStep(news.Step);
+                if (!watch.Automatic)
+                    UpdateReopenMarker.Write(UpdateDownloader.DefaultFolder, DateTime.UtcNow); // l'icona nuova riapre la plancia con «aggiornata»
+                // l'installer chiude l'icona: sparisce subito, altrimenti resterebbe un'icona fantasma fino al passaggio del mouse
+                _icon.Visible = false;
+                WatchInstall(quiet: watch.Automatic);
+                break;
+            case ServiceUpdateEventKind.GiaAggiornata:
+                _available = null;
+                FinishServiceUpdate();
+                break;
+            case ServiceUpdateEventKind.NonRiuscito:
+                FinishServiceUpdate();
+                if (!watch.Automatic) // l'automatico non disturba: riprova domani
+                    MessageBox.Show(_plancia is { IsDisposed: false } p ? p : null, "Aggiornamento non riuscito: " + news.Reason,
+                        "marshmelloVPN", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                break;
+            case ServiceUpdateEventKind.NonLetta:
+                watch.Withdraw(); // non deve partire più tardi, magari durante un trasferimento
+                FinishServiceUpdate();
+                if (!watch.Automatic && _available is { } release)
+                    InstallWithUac(release); // il servizio non legge le richieste: il percorso di prima
+                break;
+            case ServiceUpdateEventKind.Silenzio:
+                FinishServiceUpdate();
+                break;
+        }
+    }
+
+    private void FinishServiceUpdate()
+    {
+        _serviceUpdate = null;
+        StopInstallWatch();
+        EndUpdate();
     }
 
     /// <summary>
@@ -777,8 +913,9 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     }
 
     /// <summary>
-    /// Controllo dell'ultima release. Automatico: se c'è una versione nuova lo dice una volta con un fumetto e la voce del menu
-    /// diventa «Installa aggiornamento». Dal menu: dice anche «nessun aggiornamento» o «non raggiungibile» e propone di installare.
+    /// Controllo dell'ultima release. Automatico: se c'è una versione nuova la installa il servizio, senza domande
+    /// (<see cref="TryAutoInstall"/>); senza il servizio adatto lo dice una volta con un fumetto. Dal menu: dice anche
+    /// «nessun aggiornamento» o «non raggiungibile»; una versione nuova la installa (senza il servizio adatto lo chiede).
     /// </summary>
     private async void CheckForUpdates(bool manual)
     {
@@ -796,17 +933,14 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             {
                 _available = release;
                 _updateItem.Text = $"Installa aggiornamento {release.Version.ToString(3)}";
-                if (manual)
+                if (manual && UpdateRoute() == LocalUpdateRoute.Servizio)
+                    install = release; // niente domande: passa dal servizio, senza UAC
+                else if (manual)
                 {
                     var answer = MessageBox.Show($"È disponibile marshmelloVPN {release.Version.ToString(3)} (questa è la {AppInfo.VersionText}).\n\nInstallarla adesso? Serve l'autorizzazione di amministratore; la VPN si spegne per pochi secondi.",
                         "marshmelloVPN", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                     if (answer == DialogResult.Yes)
                         install = release;
-                }
-                else if (_notified != release.Version)
-                {
-                    _notified = release.Version;
-                    ShowBalloon($"È disponibile la versione {release.Version.ToString(3)}: fai clic qui per aprire la plancia e installarla.", ShowPlancia, ToolTipIcon.Info);
                 }
             }
             else if (manual)
@@ -824,6 +958,37 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         }
         if (install is not null)
             InstallUpdate(install);
+        else if (!manual)
+            TryAutoInstall();
+    }
+
+    /// <summary>
+    /// «Installa adesso» (plancia e menu): dal servizio, senza UAC (con la VPN spenta il servizio si accende per aggiornare,
+    /// come per la richiesta da un altro dispositivo); senza il servizio adatto, il percorso di prima. Con un trasferimento
+    /// di file in corso si aspetta che finisca.
+    /// </summary>
+    private void InstallUpdate(ReleaseInfo release, bool show = true)
+    {
+        if (_updating)
+            return;
+        if (show)
+            ShowPlancia();
+        if (TransfersActive)
+        {
+            _installWanted = release;
+            _updating = true;
+            _updateItem.Enabled = false;
+            _updateItem.Text = "Aggiornamento dopo i trasferimenti…";
+            SetUpdateStep(new UpdateStep(UpdateStage.Attesa, 0, release.Version));
+            return;
+        }
+        if (UpdateRoute() == LocalUpdateRoute.Servizio)
+        {
+            StartServiceIfStopped();
+            if (StartServiceUpdate(release, automatic: false))
+                return;
+        }
+        InstallWithUac(release);
     }
 
     /// <summary>
@@ -832,7 +997,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     /// (taskkill) la plancia sparisce e l'icona nuova la riapre con «aggiornata». Se dopo 3 minuti l'icona è ancora viva
     /// l'installazione non è andata: si torna come prima e lo si dice.
     /// </summary>
-    private async void InstallUpdate(ReleaseInfo release)
+    private async void InstallWithUac(ReleaseInfo release)
     {
         if (_updating)
             return;
@@ -878,20 +1043,32 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    private void WatchInstall()
+    /// <param name="quiet">Aggiornamento automatico: se non si conclude non lo si dice (si riprova domani).</param>
+    private void WatchInstall(bool quiet = false)
     {
+        StopInstallWatch();
         _installWatch = new System.Windows.Forms.Timer { Interval = (int)TimeSpan.FromMinutes(3).TotalMilliseconds };
         _installWatch.Tick += (_, _) =>
         {
-            _installWatch.Stop();
-            _installWatch.Dispose();
-            _installWatch = null;
-            _icon.Visible = true;
-            UpdateReopenMarker.Take(UpdateDownloader.DefaultFolder, DateTime.UtcNow);
+            StopInstallWatch();
+            _serviceUpdate = null;
             EndUpdate();
-            ShowBalloon("L'aggiornamento non si è concluso. Riprova con «Installa adesso» nella plancia.", ShowPlancia, ToolTipIcon.Warning);
+            if (!quiet)
+                ShowBalloon("L'aggiornamento non si è concluso. Riprova con «Installa adesso» nella plancia.", ShowPlancia, ToolTipIcon.Warning);
         };
         _installWatch.Start();
+    }
+
+    /// <summary>L'icona è ancora viva: l'installazione non è partita o non è andata. Si torna come prima.</summary>
+    private void StopInstallWatch()
+    {
+        if (_installWatch is null)
+            return;
+        _installWatch.Stop();
+        _installWatch.Dispose();
+        _installWatch = null;
+        _icon.Visible = true;
+        UpdateReopenMarker.Take(UpdateDownloader.DefaultFolder, DateTime.UtcNow);
     }
 
     private void EndUpdate()

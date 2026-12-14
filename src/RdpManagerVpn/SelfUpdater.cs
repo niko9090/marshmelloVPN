@@ -41,7 +41,8 @@ public enum SelfUpdateStatus { Started, Declined, Failed }
 public sealed record SelfUpdateResult(SelfUpdateStatus Status, string Message, Version? Version = null);
 
 /// <summary>I passi dell'aggiornamento come li mostra la plancia.</summary>
-public enum UpdateStage { Controllo, Scaricamento, Verifica, Autorizzazione, Installazione }
+/// <summary><see cref="Attesa"/>: «Installa adesso» con un trasferimento di file in corso (si installa quando finisce).</summary>
+public enum UpdateStage { Controllo, Scaricamento, Verifica, Autorizzazione, Installazione, Attesa }
 
 /// <param name="Fraction">Da 0 a 1 durante lo scaricamento; negli altri passi non conta.</param>
 public readonly record struct UpdateStep(UpdateStage Stage, double Fraction, Version Version);

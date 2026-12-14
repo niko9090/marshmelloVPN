@@ -73,6 +73,7 @@ public static class PlanciaText
             UpdateStage.Scaricamento => $"Scarico marshmelloVPN {v}… {(int)(Math.Clamp(step.Fraction, 0, 1) * 100)}%",
             UpdateStage.Verifica => "Controllo che il file sia proprio quello pubblicato…",
             UpdateStage.Autorizzazione => "Rispondi «Sì» alla richiesta di Windows per installare (serve l'amministratore)…",
+            UpdateStage.Attesa => $"Installo la {v} appena finiscono i trasferimenti di file in corso…",
             _ => $"Installo la {v}: la VPN si spegne per pochi secondi, poi marshmelloVPN si riapre da sola.",
         };
     }

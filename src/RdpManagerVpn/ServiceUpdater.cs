@@ -12,6 +12,8 @@ namespace RdpManagerVpn;
 /// (scrivibile solo da SYSTEM e amministratori, non da un utente che potrebbe cambiarlo prima dell'avvio), lo verifica con
 /// SHA256SUMS.txt e lo avvia silenzioso. La richiesta non porta parametri: al massimo fa installare l'ultima versione
 /// pubblicata. Se non riesce scrive <see cref="RemoteUpdate.FailedFileName"/> (l'icona lo dice a chi l'ha chiesto).
+/// Dalla 2.9.0 la stessa richiesta la lascia anche l'icona di questo PC, quando trova da sola una versione nuova o con
+/// «Installa adesso» (<see cref="RemoteUpdate.AutoRequester"/>, <see cref="RemoteUpdate.LocalRequester"/>).
 /// </summary>
 internal sealed class ServiceUpdater(string programData, string exeDirectory, Action<string> log)
 {
@@ -62,7 +64,8 @@ internal sealed class ServiceUpdater(string programData, string exeDirectory, Ac
 
     private async Task RunAsync(string who)
     {
-        log($"Aggiornamento chiesto da {(who.Length > 0 ? who : "un altro dispositivo")}: controllo l'ultima versione su GitHub.");
+        _who = who;
+        log($"{Capitalize(RemoteUpdate.RequesterText(who))}: controllo l'ultima versione su GitHub.");
         using var http = new HttpClient();
         var folder = Path.Combine(exeDirectory, "aggiornamento");
         var updater = new SelfUpdater(http, AppInfo.Version, folder, new DirectInstallerLauncher(log));
@@ -103,6 +106,9 @@ internal sealed class ServiceUpdater(string programData, string exeDirectory, Ac
     }
 
     private RemoteUpdateStatus? _lastWritten;
+    private string _who = "";
+
+    private static string Capitalize(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
 
     /// <summary>A che punto è, per l'icona che lo inoltra a chi l'ha chiesto (lo scaricamento solo ogni 10%).</summary>
     private void Progress(UpdatePhase phase, int percent, string version)
@@ -129,7 +135,7 @@ internal sealed class ServiceUpdater(string programData, string exeDirectory, Ac
     private void Fail(string why)
     {
         Progress(UpdatePhase.Errore, 100, AppInfo.VersionText);
-        log("Aggiornamento chiesto da un altro dispositivo non riuscito: " + why);
+        log($"{Capitalize(RemoteUpdate.RequesterText(_who))} non riuscito: {why}");
         try
         {
             File.WriteAllText(Path.Combine(DataDirectory, RemoteUpdate.FailedFileName), RemoteUpdate.Stamp(DateTime.UtcNow, why));

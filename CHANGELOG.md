@@ -22,6 +22,16 @@
   ricevuto, invece di rimandarlo.
 - Nel menu dell'icona, «Pezzi in parallelo» sceglie quanti pezzi alla volta (da 1 a 8; consigliato 4).
 
+**Si aggiorna da sola, senza domande**
+- Quando esce una versione nuova, marshmelloVPN la installa da sola: niente fumetto «È disponibile…», niente richiesta
+  di Windows, niente finestre. La VPN si ferma per pochi secondi; dopo resta solo il fumetto «aggiornata alla X».
+- Non si aggiorna mentre stai mandando o ricevendo un file: aspetta che finisca. Con la VPN spenta aspetta che la
+  riaccendi. Se l'aggiornamento non riesce, riprova il giorno dopo, non a ripetizione.
+- Anche «Installa adesso» (nella plancia e nel menu) non chiede più l'autorizzazione di amministratore. Se c'è un file
+  in viaggio, l'installazione parte appena finisce.
+- Anche «Aggiorna marshmelloVPN» chiesto da un altro dispositivo aspetta la fine dei trasferimenti.
+- Lo fa il servizio di marshmelloVPN, che c'è sempre se l'hai installata con l'installer: senza, resta tutto come prima.
+
 ## 2.8.1
 
 **Riconferma più sicura**

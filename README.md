@@ -50,12 +50,16 @@ Disinstallazione: da *Impostazioni › App* («marshmelloVPN»). Toglie servizio
 ## Aggiornamenti
 
 L'icona controlla da sola le release di questo repository **all'avvio e ogni ora**, e subito quando si apre la plancia.
-Quando c'è una versione nuova compare un fumetto e la plancia lo dice in alto: con «Installa adesso» (o con «Installa
-aggiornamento» nel menu dell'icona) riguarda qual è l'ultima release, scarica il suo `RdpManagerVPN-Setup.exe`,
-lo confronta con `SHA256SUMS.txt` della stessa release e, solo se coincide, lo avvia come amministratore senza finestre
-(`/VERYSILENT`). Ogni passo si vede nella plancia, con la percentuale dello scaricamento. Servizio e icona si fermano per
-pochi secondi e ripartono da soli, la plancia si riapre con «aggiornata»; profilo e impostazioni restano.
-«Cerca aggiornamenti» nel menu fa il controllo subito.
+Quando c'è una versione nuova la installa da sola, senza domande (dalla 2.9.0): l'icona lo chiede al servizio, che
+riguarda qual è l'ultima release, scarica il suo `RdpManagerVPN-Setup.exe`, lo confronta con `SHA256SUMS.txt` della
+stessa release e, solo se coincide, lo avvia senza finestre (`/VERYSILENT`). Il servizio gira come SYSTEM: niente
+richiesta di Windows. Servizio e icona si fermano per pochi secondi e ripartono da soli; dopo resta solo il fumetto
+«aggiornata alla X». Profilo e impostazioni restano. Non parte mentre un file è in viaggio (aspetta che finisca) né con
+la VPN spenta (aspetta che si riaccenda); se non riesce riprova il giorno dopo.
+«Installa adesso» nella plancia (o «Installa aggiornamento» nel menu dell'icona) fa lo stesso subito, con ogni passo
+nella plancia e la percentuale dello scaricamento; la plancia si riapre con «aggiornata». «Cerca aggiornamenti» nel menu
+fa il controllo subito. Senza il servizio (o con uno di prima della 2.6.0) resta il percorso di prima: un fumetto, e
+«Installa adesso» avvia l'installer come amministratore.
 
 Chi ha una 1.x (il client era pubblicato con RdpManager) installa la 2.0 sopra: stesso programma, stesso servizio, stessi dati.
 

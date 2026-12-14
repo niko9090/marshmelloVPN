@@ -245,3 +245,20 @@ con due allegati: `RdpManagerVPN-Setup.exe` (installer generico) e `SHA256SUMS.t
 `https://api.github.com/repos/niko9090/marshmelloVPN/releases/latest` all'avvio e ogni ora (e di nuovo subito prima di
 installare, per prendere sempre l'ultima); un installer il cui SHA256
 non coincide con `SHA256SUMS.txt` non viene mai avviato.
+
+**Senza domande (dalla 2.9.0).** L'installazione la fa il servizio (SYSTEM): niente UAC, niente finestre. Quando il
+controllo automatico trova una versione nuova, l'icona scrive `%ProgramData%\RdpManagerVPN\aggiorna-richiesta.txt`, la
+stessa richiesta dell'aggiornamento chiesto da un altro dispositivo: riga 1 l'istante UTC (ISO 8601), riga 2 chi chiede
+(`@automatico`, `@installa-adesso` per «Installa adesso», o il nome del dispositivo). Il servizio la legge al giro dei 2
+secondi, la cancella, riguarda l'ultima release, scarica l'installer nella cartella del programma, lo verifica con
+`SHA256SUMS.txt` e lo avvia con `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`; scrive i passi in `aggiornamento-stato.txt`
+(`fase|percento|versione|testo`) e, se non riesce, il perché in `aggiornamento-fallito.txt` (l'icona guarda solo quelli
+scritti dopo la sua richiesta). Il servizio nuovo riapre l'icona negli utenti collegati, che dice solo «aggiornata alla
+X». Regole dell'automatico: solo con il servizio acceso (non accende la VPN da sé), mai con un trasferimento di file in
+corso (aspetta che finisca; vale anche per «Installa adesso» e per la richiesta da un altro dispositivo), al massimo un
+tentativo al giorno (`%LOCALAPPDATA%\RdpManagerVPN\aggiornamento-automatico.txt`; un tentativo verso una versione che ora
+gira non conta), nessun fumetto e nessuna finestra se non riesce. Una richiesta non letta entro 90 secondi viene tolta.
+«Installa adesso» accende il servizio se è fermo. Senza servizio, con un servizio di prima della 2.6.0 (versione letta
+dal suo eseguibile) o se la richiesta non viene letta, resta il percorso di prima: fumetto «È disponibile…» e installer
+avviato come amministratore (UAC). Codice: `src/RdpManagerVpn/LocalUpdate.cs` (regole e lettura dei file del servizio),
+`ServiceUpdater.cs` (servizio), `TrayApp.cs`.

@@ -32,6 +32,21 @@ public static class RemoteUpdate
     /// <summary>Nella cartella dei dati dell'utente: chi ha chiesto l'aggiornamento (per mandargli l'esito).</summary>
     public const string ReplyFileName = "aggiornamento-chiesto-da.txt";
 
+    /// <summary>
+    /// Chi ha chiesto, nella richiesta lasciata dall'icona dello stesso PC: il controllo automatico (dalla 2.9.0 la versione
+    /// nuova si installa da sola, senza domande) o «Installa adesso». Per le altre richieste è il nome del dispositivo.
+    /// </summary>
+    public const string AutoRequester = "@automatico", LocalRequester = "@installa-adesso";
+
+    /// <summary>Per il registro del servizio: «aggiornamento automatico», «"Installa adesso"», «aggiornamento chiesto da X».</summary>
+    public static string RequesterText(string who) => who switch
+    {
+        AutoRequester => "aggiornamento automatico",
+        LocalRequester => "aggiornamento chiesto con «Installa adesso»",
+        "" => "aggiornamento chiesto da un altro dispositivo",
+        _ => "aggiornamento chiesto da " + who,
+    };
+
     /// <summary>Una richiesta vale un giorno: con la VPN spenta il servizio la trova quando si riaccende.</summary>
     public static readonly TimeSpan RequestMaxAge = TimeSpan.FromDays(1);
 
@@ -178,6 +193,10 @@ public static class RemoteUpdate
 
     public static string StartingNotice(string from, Version target) =>
         $"{from} ha chiesto di aggiornare marshmelloVPN alla {target.ToString(3)}: la installo adesso, la VPN si ferma per qualche secondo.";
+
+    /// <summary>Comando arrivato con un trasferimento di file in corso: si installa quando finisce (l'installer chiude l'icona).</summary>
+    public static string WaitingNotice(string from, Version target) =>
+        $"{from} ha chiesto di aggiornare marshmelloVPN alla {target.ToString(3)}: la installo appena finiscono i trasferimenti di file in corso.";
 
     public static string UpToDateReply(string me, Version current) => $"{me}: marshmelloVPN è già aggiornata ({current.ToString(3)}).";
 
