@@ -94,7 +94,7 @@ internal sealed class SendToForm : Form
 {
     private readonly NetworkBackend _net;
     private readonly Func<string> _myAddress;
-    private readonly Action<string> _done;
+    private readonly Func<VpnDashboardRow, IReadOnlyList<string>, int> _sendFiles;
     private readonly List<string> _files;
     private readonly Label _heading = new() { AutoSize = false, Height = 30, Anchor = AnchorStyles.Left | AnchorStyles.Right, AutoEllipsis = true, Font = new Font("Segoe UI Semibold", 11.5f) };
     private readonly Label _names = new() { AutoSize = false, Height = 24, Anchor = AnchorStyles.Left | AnchorStyles.Right, AutoEllipsis = true, ForeColor = Color.FromArgb(105, 110, 120) };
@@ -107,11 +107,12 @@ internal sealed class SendToForm : Form
     private IReadOnlyList<VpnDashboardRow> _targets = [];
     private bool _busy, _loaded;
 
-    public SendToForm(NetworkBackend net, Func<string> myAddress, IEnumerable<string> files, Action openPlancia, Action<string> done)
+    public SendToForm(NetworkBackend net, Func<string> myAddress, IEnumerable<string> files, Action openPlancia,
+        Func<VpnDashboardRow, IReadOnlyList<string>, int> sendFiles)
     {
         _net = net;
         _myAddress = myAddress;
-        _done = done;
+        _sendFiles = sendFiles;
         _files = files.ToList();
         Text = "marshmelloVPN";
         Font = new Font("Segoe UI", 10f);
@@ -144,8 +145,8 @@ internal sealed class SendToForm : Form
         CancelButton = _cancel;
 
         _list.SelectedIndexChanged += (_, _) => UpdateSend();
-        _list.DoubleClick += async (_, _) => await SendAsync();
-        _send.Click += async (_, _) => { if (_loaded) await SendAsync(); else await LoadAsync(); };
+        _list.DoubleClick += (_, _) => Send();
+        _send.Click += async (_, _) => { if (_loaded) Send(); else await LoadAsync(); };
         _cancel.Click += (_, _) => Close();
         _plancia.Click += (_, _) => { openPlancia(); Close(); };
         FormClosing += (_, _) => _closing.Cancel();
@@ -224,56 +225,12 @@ internal sealed class SendToForm : Form
         }
     }
 
-    private async Task SendAsync()
+    /// <summary>I file partono nei «Trasferimenti» dell'icona (a pezzi, con pausa e ripresa): questa finestra si chiude subito.</summary>
+    private void Send()
     {
         if (_busy || !_loaded || _list.SelectedIndex < 0 || _list.SelectedIndex >= _targets.Count || _files.Count == 0)
             return;
-        var row = _targets[_list.SelectedIndex];
-        _busy = true;
-        _send.Enabled = false;
-        _list.Enabled = false;
-        UseWaitCursor = true;
-        int sent = 0;
-        try
-        {
-            int count = _files.Count;
-            for (int i = 0; i < count; i++)
-            {
-                var name = Path.GetFileName(_files[i]);
-                _status.Text = SendToRequest.ProgressText(name, i + 1, count, row.Name);
-                try
-                {
-                    await _net.SendFileAsync(row.Device, _files[i], _closing.Token);
-                    sent++;
-                }
-                catch (OperationCanceledException) when (_closing.IsCancellationRequested)
-                {
-                    return;
-                }
-                catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
-                                               or HttpRequestException or IOException or UnauthorizedAccessException)
-                {
-                    var why = VpnFileModel.SendError(ex);
-                    _status.Text = $"«{name}»: {why}";
-                    MessageBox.Show(this, $"«{name}» non è stato inviato a {row.Name}.\n\n{why}" + (sent > 0 ? $"\n\nFile già inviati: {sent}." : ""),
-                        "marshmelloVPN", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    _files.RemoveRange(0, sent); // quelli già partiti non si rimandano con «Invia»
-                    ShowFiles();
-                    return;
-                }
-            }
-            _done(SendToRequest.DoneText(sent, row.Name));
+        if (_sendFiles(_targets[_list.SelectedIndex], _files) > 0)
             Close();
-        }
-        finally
-        {
-            _busy = false;
-            if (!IsDisposed)
-            {
-                UseWaitCursor = false;
-                _list.Enabled = true;
-                UpdateSend();
-            }
-        }
     }
 }

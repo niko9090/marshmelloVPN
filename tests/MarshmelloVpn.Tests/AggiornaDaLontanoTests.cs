@@ -89,7 +89,7 @@ public class AggiornaDaLontanoTests
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([Cmd()]),
             (_, _) => { asks++; return Task.FromResult(new IncomingFileDecision(IncomingFileChoice.Accept, Automatic: true)); },
-            (_, _, _) => { accepts++; return Task.FromResult(""); }, (_, _) => Task.CompletedTask, _ => { },
+            (_, _, _) => { accepts++; return Task.FromResult<string?>(""); }, (_, _) => Task.CompletedTask, _ => { },
             (_, _) => { texts++; return Task.CompletedTask; },
             (_, _) => { commands++; return Task.CompletedTask; });
         await c.CheckAsync();
@@ -104,7 +104,7 @@ public class AggiornaDaLontanoTests
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([Cmd()]),
             (_, _) => Task.FromResult(new IncomingFileDecision(IncomingFileChoice.Later)),
-            (_, _, _) => Task.FromResult(""), (_, _) => Task.CompletedTask, _ => { },
+            (_, _, _) => Task.FromResult<string?>(""), (_, _) => Task.CompletedTask, _ => { },
             command: (_, _) => { commands++; return commands == 1 ? throw new SyncUnreachableException("giù") : Task.CompletedTask; });
         await c.CheckAsync();
         await c.CheckAsync();
@@ -119,7 +119,7 @@ public class AggiornaDaLontanoTests
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([Cmd()]),
             (_, _) => { asks++; return Task.FromResult(new IncomingFileDecision(IncomingFileChoice.Later)); },
-            (_, _, _) => Task.FromResult(""), (_, _) => Task.CompletedTask, _ => { });
+            (_, _, _) => Task.FromResult<string?>(""), (_, _) => Task.CompletedTask, _ => { });
         await c.CheckAsync();
         Assert.Equal(1, asks);
     }

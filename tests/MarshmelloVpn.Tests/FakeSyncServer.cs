@@ -14,7 +14,7 @@ namespace MarshmelloVpn.Tests;
 /// Per le prove della riconferma ci sono anche le azioni della plancia web (sposta, rinomina, togli), i peer messi a mano e
 /// i guasti (503, server giù, token scaduti).
 /// </summary>
-public sealed class FakeSyncServer : IAsyncDisposable
+public sealed partial class FakeSyncServer : IAsyncDisposable
 {
     public sealed record Peer(string Account, string Name, string PublicKey, string Address);
 
@@ -118,13 +118,25 @@ public sealed class FakeSyncServer : IAsyncDisposable
                 ctx.Abort();
                 return;
             }
-            ctx.Request.EnableBuffering();
-            string body;
-            using (var reader = new StreamReader(ctx.Request.Body, leaveOpen: true))
-                body = await reader.ReadToEndAsync();
-            ctx.Request.Body.Position = 0;
-            await next(ctx);
-            lock (_lock) _requests.Add(new Request(ctx.Request.Method, ctx.Request.Path.Value ?? "", ctx.Response.StatusCode, body));
+            string body = "";
+            if (ctx.Request.ContentType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                // nel registro solo i corpi JSON: i pezzi dei file sono byte
+                ctx.Request.EnableBuffering();
+                using (var reader = new StreamReader(ctx.Request.Body, leaveOpen: true))
+                    body = await reader.ReadToEndAsync();
+                ctx.Request.Body.Position = 0;
+            }
+            Interlocked.Increment(ref _active);
+            try
+            {
+                await next(ctx);
+                lock (_lock) _requests.Add(new Request(ctx.Request.Method, ctx.Request.Path.Value ?? "", ctx.Response.StatusCode, body));
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _active);
+            }
         });
         _app.MapPost("/v1/register", Register);
         _app.MapPost("/v1/login", Login);
@@ -135,6 +147,7 @@ public sealed class FakeSyncServer : IAsyncDisposable
         });
         _app.MapPost("/v1/vpn/devices", Devices);
         _app.MapGet("/v1/vpn/overview", Overview);
+        MapFiles();
     }
 
     public async Task<FakeSyncServer> StartAsync()

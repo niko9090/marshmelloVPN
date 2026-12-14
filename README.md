@@ -16,7 +16,9 @@ dal PC dell'assistenza si raggiunge in desktop remoto anche quando il PC è fuor
   (in RdpManager 1.22+ con le credenziali salvate, altrimenti con Connessione Desktop remoto), invio di file (anche
   trascinandoli) e di testi, cartelle condivise, verifica del collegamento, accensione da lontano (Wake-on-LAN tramite un
   PC acceso della stessa rete), avvisi quando un PC si accende o si spegne e copia dell'indirizzo; i file mandati dagli
-  altri PC dello stesso account si accettano o rifiutano da una richiesta. Usa l'account del server di RdpManager (preso
+  altri PC dello stesso account si salvano da soli nella cartella dei ricevuti (o, a scelta, da una richiesta). I file
+  viaggiano a pezzi, senza limiti di grandezza, con pausa, ripresa e annulla nell'elenco «Trasferimenti» (server
+  rdpm-sync 1.4.0; con uno più vecchio passano tutti in una volta). Usa l'account del server di RdpManager (preso
   da RdpManager se c'è); altrimenti la plancia chiede utente e password («Accedi») o crea un account («Registrati…»). Dal
   nome dell'account si **cambia utente** (il PC passa al nuovo account, la VPN resta accesa) e si **cambia password**;
   dopo una password provvisoria data dall'amministratore si sceglie la propria, e se la password è cambiata altrove la

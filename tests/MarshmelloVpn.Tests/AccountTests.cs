@@ -321,6 +321,7 @@ public sealed class AccountTests : IDisposable
         public bool ExitWanted => false;
         public VpnExitState ExitState => VpnExitState.Spenta;
         public void SetExit(bool on) { }
+        public int SendFiles(VpnDashboardRow row, IReadOnlyList<string> files) => files.Count;
         public event EventHandler? Changed { add { } remove { } }
     }
 

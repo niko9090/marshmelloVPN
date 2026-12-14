@@ -43,6 +43,10 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private readonly RegisteredWaitHandle _planciaWait;
     private readonly ToolStripMenuItem _receiveItem = new("Cartella dei file ricevuti…");
     private readonly ToolStripMenuItem _askItem = new("Chiedi prima di salvare i file in arrivo") { CheckOnClick = false };
+    private readonly ToolStripMenuItem _transfersItem = new("Trasferimenti…");
+    private readonly ToolStripMenuItem _parallelItem = new("Pezzi in parallelo");
+    private readonly VpnTransferManager _transfers;
+    private TransfersForm? _transfersForm;
     private readonly EventWaitHandle _sendSignal = SendToSignal.Create();
     private readonly RegisteredWaitHandle _sendWait;
     private SendToForm? _sendTo;
@@ -74,6 +78,11 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     {
         _invoker.CreateControl(); // per tornare sul thread dell'interfaccia dal segnale «apri la plancia»
         _net = new NetworkBackend(() => _myAddress, profileAddress: () => _profileAddress);
+        // file a pezzi (2.9.0): invii e ricezioni con pausa, ripresa e annulla; quelli lasciati a metà ripartono da soli
+        // (o restano in pausa, se l'utente l'aveva messa) con Restore, più sotto. Lo stato è nella cartella dei dati di
+        // questo utente; i pezzi in parallelo si leggono dalle impostazioni a ogni avvio o ripresa.
+        _transfers = new VpnTransferManager(_net, Path.Combine(AppPaths.DataFolder, "trasferimenti"),
+            () => _settings?.PezziInParallelo ?? VpnTransferManager.DefaultParallel, OnTransferMessage); // _settings arriva più sotto
         _incoming = new IncomingFilesCoordinator(
             () => _net.Account.SignedIn && !_net.RdpManagerHandlesIncomingFiles(),
             ct => _net.ListIncomingAsync(ct),
@@ -89,7 +98,14 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
                     ? IncomingFilePrompt.Ask(file, folder)
                     : new IncomingFileDecision(IncomingFileChoice.Accept, folder, Automatic: true));
             },
-            async (file, folder, ct) => _lastSaved = await _net.AcceptAsync(file, folder, ct),
+            (file, folder, _) =>
+            {
+                // file a pezzi (2.9.0): si scarica nei «Trasferimenti»; il fumetto di fine lo dà il trasferimento
+                _transfers.Receive(file, folder);
+                if (file.Size >= VpnTransferText.AnnounceBytes)
+                    ShowBalloon(VpnTransferText.ArrivingText(file), ShowTransfers, ToolTipIcon.Info);
+                return Task.FromResult<string?>(null);
+            },
             (file, ct) => _net.RejectAsync(file, ct),
             text => ShowBalloon(text, _lastSaved is { } saved ? () => OpenFolderOf(saved) : null, ToolTipIcon.Info),
             async (file, ct) =>
@@ -99,7 +115,8 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
                 ShowMessages(_messages.Add(new ReceivedMessage(DateTimeOffset.Now, file.From, content)), activate: false);
                 System.Media.SystemSounds.Asterisk.Play();
             },
-            (file, ct) => OnRemoteUpdateAsync(file, ct));
+            (file, ct) => OnRemoteUpdateAsync(file, ct),
+            file => _transfers.IsReceiving(file.Id)); // già nei trasferimenti (anche ripreso dopo un riavvio): non si richiede
         // la password salvata non vale più: un fumetto una volta sola; la plancia, aperta, mostra il riquadro di accesso
         _net.PasswordStopped += text => { if (!_invoker.IsDisposed) _invoker.BeginInvoke(() => ShowBalloon(text, ShowPlancia, ToolTipIcon.Warning)); };
         _watcher = new NetworkWatcher(_net, ClientPaths.Names(programData), ClientConfigApplier.DefaultWorkFolder());
@@ -123,6 +140,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _autoStart = new AutoStartManager(new RegistryRunStore(), exePath);
         _updater = new SelfUpdater(_http, AppInfo.Version, UpdateDownloader.DefaultFolder, new ElevatedInstallerLauncher(exePath));
         _settings = ClientSettings.Load(ClientPaths.Settings(programData));
+        _transfers.Restore(); // dopo le impostazioni: servono i pezzi in parallelo
 
         // la voce di avvio automatico segue sempre le impostazioni (e si corregge se il programma è stato spostato)
         TryApplyAutoStart(_settings.AvviaConWindows);
@@ -133,8 +151,23 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _planciaItem.Font = new Font(menu.Font, FontStyle.Bold);
         _planciaItem.Click += (_, _) => ShowPlancia();
         _messagesItem.Click += (_, _) => ShowMessages(_messages.Load(), activate: true);
-        menu.Items.AddRange([_planciaItem, _messagesItem, new ToolStripSeparator(), _statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
-            _autoStartItem, _reconnectItem, _exitItem, _httpsItem, new ToolStripSeparator(), _receiveItem, _askItem, new ToolStripSeparator(),
+        _transfersItem.Click += (_, _) => ShowTransfers();
+        for (int n = VpnTransferManager.MinParallel; n <= VpnTransferManager.MaxParallel; n++)
+        {
+            int count = n;
+            var item = new ToolStripMenuItem(n == VpnTransferManager.DefaultParallel ? $"{n} (consigliato)" : n.ToString());
+            item.Click += (_, _) => Save(_settings with { PezziInParallelo = count });
+            _parallelItem.DropDownItems.Add(item);
+        }
+        _parallelItem.ToolTipText = "Quanti pezzi di un file si mandano o si scaricano insieme. Vale dal prossimo file (o da «Riprendi»).";
+        _parallelItem.DropDownOpening += (_, _) =>
+        {
+            int current = VpnTransferManager.ClampParallel(_settings.PezziInParallelo);
+            for (int i = 0; i < _parallelItem.DropDownItems.Count; i++)
+                ((ToolStripMenuItem)_parallelItem.DropDownItems[i]).Checked = i + VpnTransferManager.MinParallel == current;
+        };
+        menu.Items.AddRange([_planciaItem, _messagesItem, _transfersItem, new ToolStripSeparator(), _statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
+            _autoStartItem, _reconnectItem, _exitItem, _httpsItem, new ToolStripSeparator(), _receiveItem, _askItem, _parallelItem, new ToolStripSeparator(),
             _updateItem, new ToolStripSeparator(),
             new ToolStripMenuItem("Esci", null, (_, _) => ExitApp())]);
         _receiveItem.Click += (_, _) => ChooseReceiveFolder();
@@ -381,7 +414,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             open.Activate();
             return;
         }
-        _sendTo = new SendToForm(_net, () => _myAddress, files, ShowPlancia, text => ShowBalloon(text, null, ToolTipIcon.Info));
+        _sendTo = new SendToForm(_net, () => _myAddress, files, ShowPlancia, SendFiles);
         _sendTo.FormClosed += (_, _) => _sendTo = null;
         _sendTo.Show();
         _sendTo.Activate();
@@ -573,6 +606,59 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     {
         _balloonAction = onClick;
         _icon.ShowBalloonTip(15000, title, text, icon);
+    }
+
+    /// <summary>L'elenco «Trasferimenti»: una sola finestra, riportata davanti se è già aperta.</summary>
+    private void ShowTransfers()
+    {
+        if (_transfersForm is not { IsDisposed: false })
+        {
+            _transfersForm = new TransfersForm(_transfers);
+            _transfersForm.FormClosed += (_, _) => _transfersForm = null;
+        }
+        _transfersForm.Show();
+        if (_transfersForm.WindowState == FormWindowState.Minimized)
+            _transfersForm.WindowState = FormWindowState.Normal;
+        _transfersForm.Activate();
+    }
+
+    /// <summary>Plancia e «Invia a»: i file partono nei «Trasferimenti», che si aprono. Quelli che non si leggono si dicono.</summary>
+    public int SendFiles(VpnDashboardRow row, IReadOnlyList<string> files)
+    {
+        int started = 0;
+        var problems = new List<string>();
+        foreach (var path in files)
+        {
+            try
+            {
+                _transfers.Send(row.Device, row.Name, path);
+                started++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                problems.Add($"«{Path.GetFileName(path)}»: {VpnFileModel.SendError(ex)}");
+            }
+        }
+        if (started > 0)
+            ShowTransfers();
+        if (problems.Count > 0)
+            MessageBox.Show($"Questi file non sono partiti per {row.Name}:\n\n" + string.Join("\n", problems), "marshmelloVPN",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        return started;
+    }
+
+    /// <summary>Il messaggio di un trasferimento (finito, fermo, ricominciato), da un thread qualunque: un fumetto.</summary>
+    private void OnTransferMessage(string text, string? open)
+    {
+        try
+        {
+            if (!_invoker.IsDisposed)
+                _invoker.BeginInvoke(() => ShowBalloon(text, open is { } path ? () => OpenFolderOf(path) : ShowTransfers, ToolTipIcon.Info));
+        }
+        catch (InvalidOperationException)
+        {
+            // l'icona si sta chiudendo
+        }
     }
 
     private static void OpenFolderOf(string path)
@@ -825,6 +911,8 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _planciaSignal.Dispose();
         _sendTo?.Close();
         _messagesForm?.Close();
+        _transfersForm?.Close();
+        _transfers.Dispose(); // i trasferimenti a metà riprendono al prossimo avvio
         _sendWait.Unregister(null);
         _sendSignal.Dispose();
         _filesTimer.Stop();

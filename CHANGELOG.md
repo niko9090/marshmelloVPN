@@ -1,5 +1,24 @@
 # Novità di marshmelloVPN
 
+## 2.9.0
+
+**File a pezzi: grandi quanto vuoi, con pausa e ripresa**
+- I file fra i PC viaggiano a pezzi, 4 alla volta: più veloci, e senza più limiti di grandezza dal lato di marshmelloVPN
+  (il limite è solo lo spazio libero sul server). Serve il server rdpm-sync 1.4.0; con un server più vecchio i file
+  passano come prima, tutti in una volta.
+- Nuovo elenco «Trasferimenti» (menu dell'icona): per ogni file nome, PC, barra, velocità e tempo che manca, con i
+  pulsanti Pausa, Riprendi e Annulla. Si apre da solo quando mandi dei file; alla fine il file sparisce dall'elenco con
+  il solito messaggio.
+- Se la rete cade o il server non risponde, marshmelloVPN riprova da solo, con attese fino a un minuto, finché non metti
+  in pausa o annulli. Se spegni il PC o chiudi l'icona, al riavvio riparte da dove era arrivato (o resta in pausa, se
+  l'avevi messa).
+- I file in arrivo si scaricano anche loro a pezzi in un file «.part» nella cartella dei ricevuti; alla fine
+  marshmelloVPN controlla che il file sia arrivato intero. Se non torna lo riscarica una volta, poi dice «File arrivato
+  rovinato» e non lo salva.
+- Se il file che stai mandando cambia sul disco prima della fine, l'invio si annulla e te lo dice. Se il server è pieno,
+  lo dice con lo spazio che manca.
+- Nel menu dell'icona, «Pezzi in parallelo» sceglie quanti pezzi alla volta (da 1 a 8; consigliato 4).
+
 ## 2.8.1
 
 **Riconferma più sicura**

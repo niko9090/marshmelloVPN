@@ -91,7 +91,30 @@ di quel repository. marshmelloVPN usa solo questa parte:
   server DNS raggiungibili solo dal tunnel. Le righe vanno in
   `servizio.log` con il prefisso `Icona:`. Codice: `src/MarshmelloVpn.Core/VpnReconfirm.cs`,
   `src/RdpManagerVpn/VpnReconfirmer.cs` (icona) e `ProfileAddressUpdater.cs` (servizio).
-- Le prove usano un server finto con le stesse risposte (`tests/MarshmelloVpn.Tests/FakeSyncServer.cs`).
+- **File a pezzi** (dalla 2.9.0, per rdpm-sync 1.4.0). Invio: `POST /v1/vpn/files/uploads` `{"to","name","size"}` →
+  `201 {"id","partSize","parts"}`, poi i pezzi con `PUT /v1/vpn/files/uploads/{id}/parts/{n}` (corpo: i byte del pezzo;
+  intestazione `X-Part-Sha256`: SHA-256 del pezzo in esadecimale minuscolo; risposta `204`), 4 alla volta (da 1 a 8:
+  «Pezzi in parallelo» nel menu dell'icona, `PezziInParallelo` in `impostazioni.json`). Pausa: niente pezzi nuovi, quelli in
+  viaggio si interrompono. Ripresa: `GET /v1/vpn/files/uploads/{id}` → `{"id","to","name","size","partSize","received"}`
+  e si mandano solo i pezzi mancanti. Fine: `POST /v1/vpn/files/uploads/{id}/complete` (`409 parts_missing`: si rimandano
+  quelli che mancano, al più tre volte). Annulla: `DELETE /v1/vpn/files/uploads/{id}`. Ricezione:
+  `GET /v1/vpn/files/{id}/content` con `Range: bytes=a-b` (risposta `206` con `Content-Range`; intestazioni `X-File-Name`
+  e `X-File-Sha256`), 4 parti da 8 MB alla volta, scritte al loro posto in `<nome>.part` nella cartella dei ricevuti. Alla
+  fine lo SHA-256 del file si confronta con `X-File-Sha256`: uguale, il file prende il suo nome (regole di sempre per i
+  doppioni) e si chiama `POST /v1/vpn/files/{id}/done`; diverso, si riscarica tutto una volta, poi «File arrivato rovinato»
+  senza `done` (il file resta sul server fino alla scadenza). Annulla in ricezione: `POST /v1/vpn/files/{id}/reject`.
+  Errori: rete, `5xx` (non `507`), `408`, `429` e `422 part_corrupt` si riprovano da soli con attese di 1, 2, 4… secondi
+  fino a un minuto, senza fine finché l'utente non mette in pausa o annulla; `507 server_full` ferma il trasferimento con
+  il `message` del server; `404` sul caricamento (scaduto sul server) fa ricominciare da capo una volta sola, dicendolo.
+  Il file da inviare cambiato sul disco (grandezza o data) fa annullare (`DELETE`), dicendolo. Server vecchio: `404` o
+  `405` sulla creazione → la rotta di prima (`POST /v1/vpn/files?to=&name=`, un'unica richiesta, senza pausa né pezzi);
+  `404` o `405` sul primo `/content` → `POST /v1/vpn/files/{id}/accept`. Dal lato del client nessun limite di grandezza e
+  nessun tempo massimo per tutto il file (10 minuti per ogni pezzo, poi si riprova). Un trasferimento resta del suo
+  account: con un altro account, o senza accesso, si ferma finché non si torna a quello. I testi («Invia testo») e i
+  comandi fra i dispositivi restano sulla rotta di prima. Codice: `src/MarshmelloVpn.Core/VpnFileParts.cs` (chiamate),
+  `VpnTransfers.cs` (invio, ricezione, stato) e `src/RdpManagerVpn/TransfersForm.cs` (l'elenco «Trasferimenti»).
+- Le prove usano un server finto con le stesse risposte (`tests/MarshmelloVpn.Tests/FakeSyncServer.cs`, con i file in
+  `FakeSyncServer.Files.cs`).
 
 ## 2. File di configurazione `.rdpmconfig`
 
@@ -144,7 +167,8 @@ Questi nomi non cambiano dalla 1.x (quando il client stava nel repository RdpMan
 | Programma | `RdpManagerVpn.exe` nella cartella d'installazione (`{autopf}\RdpManager VPN`, di solito `C:\Program Files\RdpManager VPN`) |
 | Chiave di disinstallazione | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{3B1E6C52-8A4D-4F0B-9D27-5C61A7E0F4B9}_is1` (vista a 64 bit), con `InstallLocation` (cartella, con la barra finale) e `DisplayVersion` (per esempio `2.0.0`) |
 | Profilo del tunnel | `%ProgramData%\RdpManagerVPN\vpn.conf`, leggibile **solo** da SYSTEM e amministratori (contiene la chiave privata). Formato .conf di WireGuard; nella sezione `[Peer]` anche le chiavi facoltative `LanEndpoint` (IP:porta del server nella sua LAN) e `Relay` (`wss://…` del collegamento via HTTPS; se manca o non è valido: `wss://<host dell'endpoint>:8443/v1/vpn/relay`. Un `Relay` sbagliato non rende mai invalido il profilo: si ignora, con un avviso nel registro del servizio). Dalla 2.8.0 il servizio può riscriverne la sola riga `Address` (riconferma, sezione 1) |
-| Impostazioni | `%ProgramData%\RdpManagerVPN\impostazioni.json` (`AvviaConWindows`, `RiconnettiDaSolo`, `UscitaDaCasa`, `SempreViaHttps`: «Collegamento sempre via HTTPS» invece di automatico) |
+| Impostazioni | `%ProgramData%\RdpManagerVPN\impostazioni.json` (`AvviaConWindows`, `RiconnettiDaSolo`, `UscitaDaCasa`, `SempreViaHttps`: «Collegamento sempre via HTTPS» invece di automatico; dalla 2.9.0 `PezziInParallelo`: da 1 a 8, predefinito 4) |
+| Trasferimenti di file | `%LOCALAPPDATA%\RdpManagerVPN	rasferimenti\<id>.json` (dalla 2.9.0, per utente): un file per ogni trasferimento a metà. Invio: percorso, grandezza e data del file e id del caricamento sul server; ricezione: id del file, cartella e file parziale. Anche se è in pausa (dopo un riavvio resta in pausa; gli altri ripartono da soli). Si cancella alla fine o con «Annulla». In ricezione, accanto al file parziale `<nome>.part`, c'è `<nome>.part.stato.json` con i pezzi già arrivati e l'impronta attesa |
 | Indirizzo del server nella sua rete | `%ProgramData%\RdpManagerVPN\endpoint-lan.txt`: una riga `IP:porta` (IPv4), quella che il server pubblica adesso in `lanEndpoint`. Lo scrive l'icona quando legge l'elenco dei PC (solo se cambia; lo toglie se il server non lo pubblica più) e lo legge il servizio: vale al posto del `LanEndpoint` di `vpn.conf`, che non si riscrive. Se cambia mentre il tunnel è acceso e il PC è nella rete del server, il servizio riaccende il tunnel con l'indirizzo nuovo. Assente, illeggibile o non valido: vale `vpn.conf`. Un valore sbagliato non è un rischio: WireGuard riconosce il server dalla chiave, e se lì non risponde nessuno dopo 20 secondi si passa all'endpoint pubblico |
 | Parte pubblica del profilo | `%ProgramData%\RdpManagerVPN\profilo-pubblico.txt` (dalla 2.8.0): due righe `chiave=<chiave pubblica>` e `indirizzo=<Address>` del profilo acceso. Lo scrive il servizio (file temporaneo e poi al suo posto) con permessi propri: SYSTEM e amministratori tutto, gli utenti solo lettura; si riscrive quando cambia e la prima volta dopo l'avvio del servizio. Vale il profilo del tunnel acceso; col tunnel spento, o che non parte, quello di `vpn.conf` (riletto al più ogni 30 s). L'icona lo usa per la riconferma solo se proprietario e permessi di scrittura sono soltanto di SYSTEM e amministratori (la cartella lascia modificare gli utenti): altrimenti non riconferma |
 | Indirizzo nuovo dalla riconferma | `%ProgramData%\RdpManagerVPN\indirizzo-nuovo.txt` (dalla 2.8.0): tre righe `chiave=`, `da=` e `a=` (indirizzi con `/32`). Lo scrive l'icona quando il server dà a questo PC un altro indirizzo; il servizio lo legge e lo toglie al passo dopo, e riscrive la riga `Address` di `vpn.conf` solo se la chiave è quella del profilo, `da` è l'indirizzo che ha adesso e `a` è nella stessa `/24` (ultimo numero 2-254). Altrimenti lo ignora, con una riga nel registro (una sola per richiesta). Non contiene segreti; un valore sbagliato al massimo cambia l'indirizzo di questo PC nella rete della VPN, e la riconferma dopo lo rimette a posto |

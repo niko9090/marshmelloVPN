@@ -36,6 +36,12 @@ internal interface IPlanciaHost
     VpnExitState ExitState { get; }
     void SetExit(bool on);
 
+    /// <summary>
+    /// Manda i file al PC della riga: partono a pezzi nei «Trasferimenti» (con pausa, ripresa e annulla) e si apre il loro
+    /// elenco. Restituisce quanti sono partiti; per quelli che non si possono leggere avvisa l'utente.
+    /// </summary>
+    int SendFiles(VpnDashboardRow row, IReadOnlyList<string> files);
+
     /// <summary>Lo stato è cambiato (ogni 2 secondi l'icona lo rilegge).</summary>
     event EventHandler? Changed;
 }
@@ -962,7 +968,7 @@ internal sealed class PlanciaForm : Form
             return;
         using var dialog = new OpenFileDialog { Title = $"File da inviare a {row.Name}", Multiselect = true, CheckFileExists = true };
         if (dialog.ShowDialog(this) == DialogResult.OK)
-            _ = SendFilesAsync(row, dialog.FileNames);
+            SendFiles(row, dialog.FileNames);
     }
 
     private void OnDragOver(object? sender, DragEventArgs e)
@@ -988,41 +994,15 @@ internal sealed class PlanciaForm : Form
             SetStatus("Si possono inviare solo file (non cartelle): comprimi la cartella in uno .zip e trascina quello.");
             return;
         }
-        _ = SendFilesAsync(row, files);
+        SendFiles(row, files);
     }
 
-    private async Task SendFilesAsync(VpnDashboardRow row, IReadOnlyList<string> files)
+    /// <summary>I file partono nei «Trasferimenti» (a pezzi, con pausa e ripresa): la plancia dice solo che sono partiti.</summary>
+    private void SendFiles(VpnDashboardRow row, IReadOnlyList<string> files)
     {
-        int sent = 0;
-        foreach (var path in files)
-        {
-            var name = Path.GetFileName(path);
-            BeginBusy($"Invio di «{name}» a {row.Name}…");
-            try
-            {
-                await _net.SendFileAsync(row.Device, path, _closing.Token);
-                sent++;
-                SetStatus(VpnFileModel.SentText(row.Name, name));
-            }
-            catch (OperationCanceledException) when (_closing.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
-                                           or HttpRequestException or IOException or UnauthorizedAccessException)
-            {
-                SetStatus($"«{name}»: {VpnFileModel.SendError(ex)}");
-                MessageBox.Show(this, $"«{name}» non è stato inviato a {row.Name}.\n\n{VpnFileModel.SendError(ex)}", "marshmelloVPN",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                break;
-            }
-            finally
-            {
-                EndBusy();
-            }
-        }
-        if (sent > 1)
-            SetStatus($"{sent} file inviati a {row.Name}.");
+        int started = _host.SendFiles(row, files);
+        if (started > 0)
+            SetStatus(VpnTransferText.StartedText(started, row.Name));
     }
 
     // ── account ──

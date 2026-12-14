@@ -36,6 +36,12 @@ public sealed record ClientSettings
     /// </summary>
     public bool ChiediPrimaDiSalvare { get; init; }
 
+    /// <summary>
+    /// «Pezzi in parallelo»: quanti pezzi di un file si mandano o si scaricano insieme (da 1 a 8; 0 o assente = 4). Con una
+    /// rete lenta o instabile ne bastano meno; con una rete veloce e lontana ne servono di più.
+    /// </summary>
+    public int PezziInParallelo { get; init; } = MarshmelloVpn.Core.VpnTransferManager.DefaultParallel;
+
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
     /// <summary>File assente, vuoto o rovinato: valori predefiniti (le impostazioni non devono mai impedire l'avvio).</summary>

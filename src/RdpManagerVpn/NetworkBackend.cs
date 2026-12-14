@@ -7,7 +7,7 @@ namespace RdpManagerVpn;
 /// Il collegamento della plancia al server (rdpm-sync): elenco dei PC della rete, invio e ricezione dei file, accesso
 /// all'account. Lo usano la finestra della plancia e l'icona (che controlla i file in arrivo anche a finestra chiusa).
 /// </summary>
-internal sealed class NetworkBackend
+internal sealed class NetworkBackend : IVpnFileSession
 {
     private readonly string _workFolder;
     private readonly string _rdpManagerState;
@@ -159,15 +159,27 @@ internal sealed class NetworkBackend
         return _deviceName ?? VpnProvisioning.SafeName(Environment.MachineName);
     }
 
-    public async Task SendFileAsync(string to, string path, CancellationToken ct = default)
+    /// <summary>
+    /// Connessioni riusate fra i pezzi dei trasferimenti (una stretta di mano TLS in meno per pezzo); rinnovate ogni due
+    /// minuti, così un cambio di rete o di indirizzo del server non resta attaccato a una connessione vecchia.
+    /// </summary>
+    private static readonly SocketsHttpHandler FilesHandler = new() { PooledConnectionLifetime = TimeSpan.FromMinutes(2) };
+
+    /// <summary>
+    /// Le chiamate dei trasferimenti a pezzi (<see cref="VpnTransferManager"/>): token dell'account (rinnovato una volta se
+    /// scaduto) e nome di questo PC. Nessun tempo massimo per tutta la richiesta della rotta vecchia: un file grande su una
+    /// rete lenta non deve fallire per la grandezza (lo ferma «Annulla»); i pezzi hanno il loro.
+    /// </summary>
+    string IVpnFileSession.AccountKey =>
+        Account.SignedIn ? Account.Username + "@" + SyncHttp.NormalizeUrl(Account.ServerUrl) : "";
+
+    async Task<T> IVpnFileSession.CallAsync<T>(Func<VpnFileTransferClient, string, CancellationToken, Task<T>> call, CancellationToken ct)
     {
         var device = await DeviceNameAsync(ct);
-        await CallAsync(async (token, c) =>
+        return await CallAsync(async (token, c) =>
         {
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
-            await client.SendAsync(token, to, Path.GetFileName(path), stream, c);
-            return true;
+            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler ?? FilesHandler, transferTimeout: Timeout.InfiniteTimeSpan);
+            return await call(client, token, c);
         }, ct);
     }
 
@@ -213,6 +225,20 @@ internal sealed class NetworkBackend
             using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
             await client.SendAsync(token, to, RemoteUpdate.StatusFileName, stream, c);
             return true;
+        }, ct);
+    }
+
+    /// <summary>
+    /// La rotta di prima (<c>accept</c>), solo per testi e comandi, che sono piccoli: i file dell'utente passano dai
+    /// «Trasferimenti» (<see cref="VpnTransferManager"/>).
+    /// </summary>
+    private async Task<string> AcceptAsync(IncomingFile file, string folder, CancellationToken ct = default)
+    {
+        var device = await DeviceNameAsync(ct);
+        return await CallAsync(async (token, c) =>
+        {
+            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
+            return await client.AcceptAsync(token, file, folder, c);
         }, ct);
     }
 
@@ -270,16 +296,6 @@ internal sealed class NetworkBackend
         {
             using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
             return await client.ListIncomingAsync(token, c);
-        }, ct);
-    }
-
-    public async Task<string> AcceptAsync(IncomingFile file, string folder, CancellationToken ct = default)
-    {
-        var device = await DeviceNameAsync(ct);
-        return await CallAsync(async (token, c) =>
-        {
-            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
-            return await client.AcceptAsync(token, file, folder, c);
         }, ct);
     }
 

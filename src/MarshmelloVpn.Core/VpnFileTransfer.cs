@@ -11,9 +11,10 @@ public sealed record IncomingFile(string Id, string From, string FileName, long 
 
 /// <summary>
 /// Scambio di file fra i PC della VPN tramite rdpm-sync (<c>/v1/vpn/files</c>, stesso token della plancia). Nessuna
-/// interfaccia (codice portato da RdpManager). <paramref name="deviceName"/> è il nome di questo PC nella VPN.
+/// interfaccia (codice portato da RdpManager). <paramref name="deviceName"/> è il nome di questo PC nella VPN. Le rotte a
+/// pezzi (rdpm-sync 1.4.0) sono in VpnFileParts.cs.
 /// </summary>
-public sealed class VpnFileTransferClient : IDisposable
+public sealed partial class VpnFileTransferClient : IDisposable
 {
     private readonly HttpClient _http;
     private readonly string _device;
@@ -65,7 +66,11 @@ public sealed class VpnFileTransferClient : IDisposable
         }
     }
 
-    /// <summary>Invia il file al PC <paramref name="to"/> (un altro PC del tuo account).</summary>
+    /// <summary>
+    /// Invia il file al PC <paramref name="to"/> (un altro PC del tuo account) in una sola richiesta: la rotta vecchia, per i
+    /// testi e per i server senza l'invio a pezzi. Tempo massimo: <c>transferTimeout</c> del costruttore (per i file
+    /// dell'utente infinito: lo ferma «Annulla», non la grandezza).
+    /// </summary>
     /// <exception cref="SyncServerException">Rifiutato dal server (file troppo grande, PC non trovato, accesso scaduto…).</exception>
     public async Task SendAsync(string token, string to, string fileName, Stream content, CancellationToken ct = default)
     {
@@ -118,7 +123,7 @@ public sealed class VpnFileTransferClient : IDisposable
         await CallAsync(req, _quick, _ => Task.FromResult(true), ct);
     }
 
-    private static string MoveToUniqueName(string temp, string folder, string name)
+    internal static string MoveToUniqueName(string temp, string folder, string name)
     {
         var stem = Path.GetFileNameWithoutExtension(name);
         var ext = Path.GetExtension(name);
@@ -233,7 +238,8 @@ public static class VpnFileModel
     public static string ReceiveError(Exception ex) => ex switch
     {
         SyncUnreachableException => "Il server non risponde: il file non è stato scaricato. Riproverò al prossimo avvio.",
-        SyncServerException { Code: "not_found" } => "Il file non è più disponibile sul server.",
+        SyncServerException { Code: "not_found" } or SyncServerException { Status: HttpStatusCode.NotFound } =>
+            "Il file non è più disponibile sul server.",
         SyncServerException s => s.Message,
         UnauthorizedAccessException or IOException => "Non riesco a salvare il file: " + ex.Message,
         _ => "Download non riuscito: " + ex.Message,
@@ -331,17 +337,20 @@ public sealed record IncomingFileDecision(IncomingFileChoice Choice, string? Fol
 /// <summary>
 /// Controlla i file in arrivo e li presenta uno alla volta (nessuna interfaccia: la finestra dell'avviso è un delegato).
 /// Un file a cui l'utente ha chiuso l'avviso senza scegliere («Più tardi») non viene richiesto di nuovo in questa
-/// sessione; resta sul server fino a scadenza.
+/// sessione; resta sul server fino a scadenza. Dalla 2.9.0 <c>accept</c> può affidare il file ai trasferimenti a pezzi
+/// e restituire null: il messaggio di fine lo dà chi lo scarica. <c>busy</c>: file già nei trasferimenti (ripresi dopo un
+/// riavvio), da non chiedere né scaricare di nuovo.
 /// </summary>
 public sealed class IncomingFilesCoordinator(
     Func<bool> signedIn,
     Func<CancellationToken, Task<IReadOnlyList<IncomingFile>>> load,
     Func<IncomingFile, CancellationToken, Task<IncomingFileDecision>> ask,
-    Func<IncomingFile, string, CancellationToken, Task<string>> accept,
+    Func<IncomingFile, string, CancellationToken, Task<string?>> accept,
     Func<IncomingFile, CancellationToken, Task> reject,
     Action<string> notify,
     Func<IncomingFile, CancellationToken, Task>? text = null,
-    Func<IncomingFile, CancellationToken, Task>? command = null)
+    Func<IncomingFile, CancellationToken, Task>? command = null,
+    Func<IncomingFile, bool>? busy = null)
 {
     private readonly HashSet<string> _handled = [];
     private readonly HashSet<string> _retrying = [];
@@ -396,6 +405,8 @@ public sealed class IncomingFilesCoordinator(
                     }
                     continue;
                 }
+                if (busy?.Invoke(file) == true)
+                    continue; // già nei trasferimenti: lo finisce chi lo sta scaricando
                 var decision = await ask(file, ct);
                 try
                 {
@@ -403,7 +414,8 @@ public sealed class IncomingFilesCoordinator(
                     {
                         case IncomingFileChoice.Accept:
                             var saved = await accept(file, decision.Folder ?? VpnFileModel.DefaultFolder(), ct);
-                            notify(decision.Automatic ? VpnFileModel.ReceivedText(file, saved) : VpnFileModel.SavedText(saved));
+                            if (saved is not null) // null: affidato ai trasferimenti, che avvisano alla fine
+                                notify(decision.Automatic ? VpnFileModel.ReceivedText(file, saved) : VpnFileModel.SavedText(saved));
                             break;
                         case IncomingFileChoice.Reject:
                             await reject(file, ct);

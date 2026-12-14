@@ -242,9 +242,9 @@ public class VpnFileTransferTests : IDisposable
             (f, folder, _) =>
             {
                 if (AcceptError is not null)
-                    return Task.FromException<string>(AcceptError);
+                    return Task.FromException<string?>(AcceptError);
                 Accepted.Add(f.Id + "@" + folder);
-                return Task.FromResult(Path.Combine(folder, f.FileName));
+                return Task.FromResult<string?>(Path.Combine(folder, f.FileName));
             },
             (f, _) => { Rejected.Add(f.Id); return Task.CompletedTask; },
             Notices.Add);
@@ -407,7 +407,7 @@ public class VpnFileTransferTests : IDisposable
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([File1, File1 with { Id = "c3" }]),
             (_, _) => { asks++; return gate.Task; },
-            (_, _, _) => Task.FromResult(""), (_, _) => Task.CompletedTask, _ => { });
+            (_, _, _) => Task.FromResult<string?>(""), (_, _) => Task.CompletedTask, _ => { });
 
         var first = c.CheckAsync();
         await c.CheckAsync(); // secondo giro mentre il primo aspetta la risposta: esce subito
