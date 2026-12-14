@@ -10,6 +10,10 @@
   VPN per qualche secondo. Se cambi solo il nome, si salva senza spegnere niente.
 - Se il server non risponde, o rifiuta (per esempio perché il PC è stato spostato in un altro account), non cambia niente:
   si riprova 15 minuti dopo, e nel registro del servizio resta una riga sola, non una ogni volta.
+- La riconferma parte anche se la VPN non si collega: è proprio il caso del PC tolto dal server, che non risponde più
+  finché il PC non si riconferma.
+- Con «Uscita da casa» accesa, l'indirizzo del server resta fuori dalla VPN: le richieste al server gli arrivano anche
+  quando la VPN non porta traffico, e senza fare il giro del router di casa.
 - Serve l'account nell'icona. I profili caricati da un file .conf, senza account, non si riconfermano mai.
 - La chiave privata del PC non lascia mai il profilo protetto: l'icona legge solo la parte pubblica, che il servizio
   scrive in un file che gli utenti possono leggere ma non cambiare.

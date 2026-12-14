@@ -78,7 +78,7 @@ public sealed class RiconfermaTests : IAsyncLifetime
         }.Save(VpnJsonPath);
     }
 
-    private sealed class Adapter(List<string> addresses, byte[] block, Func<DateTime> now) : INtAdapter
+    private sealed class Adapter(List<string> addresses, byte[] block, Func<DateTime> now, Func<bool>? serverAnswers = null) : INtAdapter
     {
         public void SetConfiguration(byte[] b) { }
         public void AddAddress(IPAddress ip, int prefix) => addresses.Add(ip + "/" + prefix);
@@ -87,8 +87,9 @@ public sealed class RiconfermaTests : IAsyncLifetime
 
         public byte[]? GetConfiguration()
         {
-            var b = (byte[])block.Clone(); // handshake di 5 secondi fa: il tunnel funziona
-            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(80 + 120), now().AddSeconds(-5).ToFileTimeUtc());
+            var b = (byte[])block.Clone(); // handshake di 5 secondi fa: il tunnel funziona; se il server non risponde, nessuno
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(80 + 120),
+                serverAnswers?.Invoke() == false ? 0 : now().AddSeconds(-5).ToFileTimeUtc());
             return b;
         }
 
@@ -108,6 +109,8 @@ public sealed class RiconfermaTests : IAsyncLifetime
         public readonly List<string> ServiceLog = [];
         public readonly List<string> TrayLog = [];
         public bool TunnelUp = true;
+        public bool ServerAnswers = true;  // il server riconosce la chiave: handshake
+        public bool DriverWorks = true;    // il tunnel si accende
         public ClientSupervisor Service = null!;
         public ProfileAddressUpdater Files = null!;
         public NetworkBackend Net = null!;
@@ -117,7 +120,7 @@ public sealed class RiconfermaTests : IAsyncLifetime
         public void ServiceTick()
         {
             Service.Tick();
-            Files.Publish(Service.ActiveProfile);
+            Files.Publish(Service.ActiveProfile, Now);
         }
 
         /// <summary>Il tempo passa: il servizio fa i suoi passi, l'icona guarda se è ora della riconferma.</summary>
@@ -144,7 +147,9 @@ public sealed class RiconfermaTests : IAsyncLifetime
         var rig = new Rig();
         var cfg = ClientProfile.Check(Conf(address)).Config!;
         var block = WireGuardNtStructs.BuildConfiguration(cfg, IPAddress.Loopback);
-        var runner = new VpnTunnelRunner(new Driver(() => new Adapter(rig.TunnelAddresses, block, () => rig.Now)), _ => IPAddress.Loopback);
+        var runner = new VpnTunnelRunner(new Driver(() => rig.DriverWorks
+            ? new Adapter(rig.TunnelAddresses, block, () => rig.Now, () => rig.ServerAnswers)
+            : throw new VpnException("Il driver di WireGuard non risponde.")), _ => IPAddress.Loopback);
         rig.Files = new ProfileAddressUpdater(ChangePath, PublicPath, () => ClientProfile.Load([ConfPath]), rig.ServiceLog.Add,
             writeProfile: File.WriteAllText, writePublic: File.WriteAllText);
         rig.Service = new ClientSupervisor(runner, () => ClientProfile.Load([ConfPath]), () => new ClientSettings(), () => rig.Now,
@@ -383,6 +388,105 @@ public sealed class RiconfermaTests : IAsyncLifetime
         Assert.Equal(["10.66.0.2/32", "10.66.0.3/32"], rig.TunnelAddresses);
         Assert.Equal(_keys.PublicKey, _server.Peers.Single(p => p.Name == Pc).PublicKey);
         Assert.NotEqual(_keys.PublicKey, _server.Peers.Single(p => p.Name == "PC-NUOVO").PublicKey); // l'altro PC non si tocca
+    }
+
+    [Fact]
+    public async Task PcToltoDalServer_IlTunnelNonHaPiuHandshake_LaRiconfermaParteComunque()
+    {
+        // il caso dei 30 giorni: il server ha tolto il PC, non conosce più la sua chiave e nessun modo (UDP, LAN, relay) risponde
+        var rig = await StartAsync();
+        _server.Remove(Pc);
+        rig.ServerAnswers = false;
+        rig.TunnelUp = false;
+        await rig.Net.GetDevicesAsync();
+
+        await rig.RunAsync(TimeSpan.FromSeconds(62));
+
+        Assert.Equal(201, Assert.Single(_server.DeviceRequests).Status);
+        Assert.Equal("10.66.0.2", Body(_server.DeviceRequests[0]).GetProperty("address").GetString());
+        Assert.Equal("10.66.0.2/32", Assert.Single(_server.Peers).Address); // di nuovo nella rete, con lo stesso indirizzo
+        Assert.All(rig.TunnelAddresses, a => Assert.Equal("10.66.0.2/32", a));
+        Assert.False(File.Exists(ChangePath));
+
+        await rig.RunAsync(TimeSpan.FromMinutes(15)); // e poi ogni 15 minuti, sempre senza handshake
+        Assert.Equal(2, _server.DeviceRequests.Count);
+        Assert.Empty(rig.TrayLog);
+    }
+
+    [Fact]
+    public async Task IlTunnelNonParteProprio_LaParteePubblicaVieneDalProfiloSuDisco_ELaRiconfermaParte()
+    {
+        // il servizio si riavvia senza riuscire ad accendere il tunnel e senza la parte pubblica di prima
+        var rig = await StartAsync();
+        _server.Remove(Pc);
+        rig.TunnelUp = false;
+        await rig.Net.GetDevicesAsync();
+        File.Delete(PublicPath);
+        rig.DriverWorks = false;
+        rig.Files = new ProfileAddressUpdater(ChangePath, PublicPath, () => ClientProfile.Load([ConfPath]), rig.ServiceLog.Add,
+            writeProfile: File.WriteAllText, writePublic: File.WriteAllText);
+        var cfg = ClientProfile.Check(Conf("10.66.0.2/32")).Config!;
+        var runner = new VpnTunnelRunner(new Driver(() => throw new VpnException("Il driver di WireGuard non risponde.")), _ => IPAddress.Loopback);
+        rig.Service = new ClientSupervisor(runner, () => ClientProfile.Load([ConfPath]), () => new ClientSettings(), () => rig.Now,
+            rig.ServiceLog.Add, () => [IPAddress.Parse("192.0.2.50")], profileChanged: rig.Files.ApplyPending);
+        rig.Tray.ServiceStarted();
+
+        await rig.RunAsync(TimeSpan.FromSeconds(62));
+
+        Assert.Null(rig.Service.ActiveProfile);
+        Assert.Equal(new VpnPcIdentity(_keys.PublicKey, "10.66.0.2/32"), VpnPcIdentity.Parse(File.ReadAllText(PublicPath)));
+        Assert.Equal(201, Assert.Single(_server.DeviceRequests).Status);
+        Assert.Equal(cfg.Address, Assert.Single(_server.Peers).Address);
+    }
+
+    // ── la strada della richiesta: fuori dal tunnel anche con l'uscita da casa ──
+
+    private sealed class RouteAdapter(List<string> routes) : INtAdapter
+    {
+        public void SetConfiguration(byte[] b) { }
+        public void AddAddress(IPAddress ip, int prefix) { }
+        public void AddRoute(IPAddress network, int prefix) => routes.Add(network + "/" + prefix);
+        public void Up() { }
+        public byte[]? GetConfiguration() => null;
+        public void Dispose() { }
+    }
+
+    private static bool Covers(string route, IPAddress ip)
+    {
+        WireGuardConfig.TryParseCidr(route, out var net, out var len);
+        uint mask = len == 0 ? 0 : uint.MaxValue << (32 - len);
+        uint a = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(IPAddress.Parse(net).GetAddressBytes());
+        uint b = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(ip.GetAddressBytes());
+        return (a & mask) == (b & mask);
+    }
+
+    [Fact]
+    public void UscitaDaCasa_InUdpEInLan_LIndirizzoDelServerRestaFuoriDalTunnel()
+    {
+        var server = IPAddress.Parse("203.0.113.5");
+        var cfg = ClientProfile.Check(Conf("10.66.0.2/32")).Config!;
+        List<string> RoutesFor(WireGuardConfig config, IPAddress resolved, IPAddress? relay = null)
+        {
+            var routes = new List<string>();
+            new VpnTunnelRunner(new Driver(() => new RouteAdapter(routes)), _ => resolved).Start(config, "prova", relay);
+            return routes;
+        }
+
+        // uscita da casa: tutto nel tunnel tranne il server (le chiamate HTTPS della riconferma gli arrivano anche a tunnel muto)
+        var exit = RoutesFor(VpnExit.Apply(cfg, true), server);
+        Assert.Contains("10.66.0.0/24", exit);
+        Assert.Contains("0.0.0.0/1", exit);
+        Assert.Contains("203.0.113.4/32", exit);
+        Assert.DoesNotContain(exit, r => Covers(r, server));
+        foreach (var other in new[] { "1.1.1.1", "8.8.8.8", "203.0.113.6", "198.51.100.7" })
+            Assert.Contains(exit, r => Covers(r, IPAddress.Parse(other)));
+
+        // senza uscita le rotte sono quelle del profilo; col relay vale il suo indirizzo; il ponte locale non conta
+        Assert.Equal(["10.66.0.0/24"], RoutesFor(cfg, server));
+        var relay = RoutesFor(VpnExit.Apply(cfg, true), server, IPAddress.Parse("198.51.100.7"));
+        Assert.DoesNotContain(relay, r => Covers(r, IPAddress.Parse("198.51.100.7")));
+        Assert.Contains(relay, r => Covers(r, server));
+        Assert.Equal(["10.66.0.0/24", "0.0.0.0/1", "128.0.0.0/1"], RoutesFor(VpnExit.Apply(cfg, true), IPAddress.Loopback));
     }
 
     // ── tempi ──

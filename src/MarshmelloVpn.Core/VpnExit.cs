@@ -50,9 +50,10 @@ public static class VpnExit
     public static IReadOnlyList<(IPAddress Network, int Prefix)> Routes(string? allowedIps) => Routes(allowedIps, null);
 
     /// <summary>
-    /// Come sopra, ma <paramref name="bypass"/> (l'IPv4 del server del collegamento via HTTPS) resta fuori dal tunnel: ogni
-    /// rotta che lo contiene diventa il suo complemento (una rotta per ogni bit, dalla metà più grande al /32 accanto). Se
-    /// no, con tutto il traffico nel tunnel, il WebSocket che porta il tunnel entrerebbe nel tunnel stesso.
+    /// Come sopra, ma <paramref name="bypass"/> (l'IPv4 del server: quello del collegamento via HTTPS, o l'endpoint in UDP e
+    /// in LAN) resta fuori dal tunnel: ogni rotta che lo contiene diventa il suo complemento (una rotta per ogni bit, dalla
+    /// metà più grande al /32 accanto). Se no, con tutto il traffico nel tunnel, il WebSocket che porta il tunnel entrerebbe
+    /// nel tunnel stesso, e le chiamate HTTPS al server non gli arriverebbero più se il tunnel non porta traffico.
     /// </summary>
     public static IReadOnlyList<(IPAddress Network, int Prefix)> Routes(string? allowedIps, IPAddress? bypass)
     {

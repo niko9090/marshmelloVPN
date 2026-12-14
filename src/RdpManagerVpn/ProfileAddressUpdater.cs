@@ -22,16 +22,37 @@ internal sealed class ProfileAddressUpdater(string changePath, string publicPath
 {
     private readonly Action<string, string> _writeProfile = writeProfile ?? ((path, text) => ProtectedFile.WriteAtomic(path, text, usersCanRead: false));
     private readonly Action<string, string> _writePublic = writePublic ?? ((path, text) => ProtectedFile.WriteAtomic(path, text, usersCanRead: true));
+    /// <summary>Col tunnel spento (non parte, o fra un tentativo e l'altro) il profilo si rilegge dal disco al più così spesso.</summary>
+    public static readonly TimeSpan DiskCheckInterval = TimeSpan.FromSeconds(30);
+
     private (string PrivateKey, string Address)? _publishedFor; // profilo già pubblicato da questo servizio
+    private DateTime _nextDiskCheckUtc = DateTime.MinValue;
     private string? _publishFailed;  // errore di scrittura già scritto nel registro (una volta per testo)
     private string? _lastIgnored;    // richiesta non applicata già scritta nel registro (una volta per testo)
 
     /// <summary>
-    /// Pubblica la parte pubblica del profilo acceso, se è cambiata da quella già pubblicata (la prima volta dopo l'avvio del
-    /// servizio si scrive sempre: il file potrebbe essere di prima, o non protetto). Spento: non fa niente. Mai un'eccezione.
+    /// Pubblica la parte pubblica del profilo, se è cambiata da quella già pubblicata (la prima volta dopo l'avvio del
+    /// servizio si scrive sempre: il file potrebbe essere di prima, o non protetto). Vale il profilo del tunnel acceso
+    /// (<paramref name="active"/>); col tunnel spento quello su disco, riletto ogni <see cref="DiskCheckInterval"/>: la
+    /// riconferma non deve dipendere dal tunnel (un PC tolto dal server non fa più handshake, e il tunnel può anche non
+    /// partire). Mai un'eccezione.
     /// </summary>
-    public void Publish(WireGuardConfig? active)
+    public void Publish(WireGuardConfig? active, DateTime nowUtc)
     {
+        if (active is null)
+        {
+            if (nowUtc < _nextDiskCheckUtc)
+                return;
+            _nextDiskCheckUtc = nowUtc + DiskCheckInterval;
+            try
+            {
+                active = loadProfile() is { Ok: true, Config: { } onDisk } ? onDisk : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or FormatException)
+            {
+                active = null;
+            }
+        }
         if (active is null || _publishedFor == (active.PrivateKey, active.Address))
             return;
         try

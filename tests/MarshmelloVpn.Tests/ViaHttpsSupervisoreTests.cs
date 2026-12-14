@@ -422,7 +422,8 @@ public sealed class ViaHttpsSupervisoreTests
         Assert.Contains("198.51.100.6/32", routes);
         Assert.Equal(RelayIp, rig.Bridges[0].ServerIp);
 
-        // in UDP le rotte restano le due metà
+        // in UDP il relay non conta: le due metà, meno l'endpoint (qui si risolve in 127.0.0.1, che non si toglie; con un
+        // indirizzo vero vedi RiconfermaTests.UscitaDaCasa_InUdpEInLan_LIndirizzoDelServerRestaFuoriDalTunnel)
         var udp = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { UscitaDaCasa = true }, AnswersOn = _ => true };
         udp.Run(2);
         Assert.Contains("128.0.0.0/1", udp.Adapters[0].Routes);

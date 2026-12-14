@@ -100,7 +100,7 @@ internal static class ClientServiceHost
                         if (!supervisor.Tick())
                             return false;
                         var active = supervisor.ActiveProfile;
-                        profileFiles.Publish(active);
+                        profileFiles.Publish(active, DateTime.UtcNow); // anche col tunnel spento: dal profilo su disco
                         hostNames.Sync(active is not null, active?.AllowedIPs, DateTime.UtcNow);
                         if (active is not null && WireGuardConfig.TryParseCidr(active.Address, out var ip, out _))
                             peers.Listen(System.Net.IPAddress.Parse(ip));

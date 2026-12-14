@@ -19,6 +19,9 @@ public sealed class VpnTunnelRunner(INtDriver driver, Func<string, IPAddress>? r
     /// <param name="routeBypass">
     /// Col collegamento via HTTPS: l'IPv4 del server del relay, che resta fuori dalle rotte del tunnel
     /// (<see cref="VpnExit.Routes(string?, IPAddress?)"/>). Cambiano solo le rotte dell'adattatore: le reti di WireGuard restano.
+    /// Null con l'uscita da casa (tutto il traffico nel tunnel): resta fuori l'IPv4 dell'endpoint (UDP pubblico o LAN), così
+    /// le chiamate HTTPS al server (riconferma, elenco dei PC, file) gli arrivano anche quando il tunnel non porta traffico
+    /// (PC tolto dal server, indirizzo cambiato) e non fanno il giro del router.
     /// </param>
     public void Start(WireGuardConfig config, string adapterName, IPAddress? routeBypass = null)
     {
@@ -31,6 +34,7 @@ public sealed class VpnTunnelRunner(INtDriver driver, Func<string, IPAddress>? r
         WireGuardConfig.TryParseEndpoint(config.Endpoint, out var host, out _);
         var endpoint = _resolve(host);
         var block = WireGuardNtStructs.BuildConfiguration(config, endpoint);
+        var bypass = routeBypass ?? (VpnExit.HasAllTraffic(config.AllowedIPs) && OutsideCandidate(endpoint) ? endpoint : null);
 
         var adapter = driver.Create(adapterName, VpnDefaults.TunnelName);
         try
@@ -38,7 +42,7 @@ public sealed class VpnTunnelRunner(INtDriver driver, Func<string, IPAddress>? r
             adapter.SetConfiguration(block);
             WireGuardConfig.TryParseCidr(config.Address, out var ip, out var prefix);
             adapter.AddAddress(IPAddress.Parse(ip), prefix);
-            foreach (var (net, len) in VpnExit.Routes(config.AllowedIPs, routeBypass)) // 0.0.0.0/0 («uscita da casa») = due metà /1
+            foreach (var (net, len) in VpnExit.Routes(config.AllowedIPs, bypass)) // 0.0.0.0/0 («uscita da casa») = due metà /1, meno il server
                 adapter.AddRoute(net, len);
             adapter.Up();
         }
@@ -64,6 +68,11 @@ public sealed class VpnTunnelRunner(INtDriver driver, Func<string, IPAddress>? r
     }
 
     public void Dispose() => Stop();
+
+    /// <summary>Un IPv4 vero da tenere fuori dalle rotte (non il ponte locale del relay, non 0.0.0.0 o 255.255.255.255).</summary>
+    private static bool OutsideCandidate(IPAddress ip)
+        => ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip)
+           && !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.Broadcast);
 
     private static IPAddress ResolveHost(string host)
     {
