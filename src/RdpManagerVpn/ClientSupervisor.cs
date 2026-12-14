@@ -142,6 +142,11 @@ public static class TunnelTraffic
 /// <see cref="TunnelTraffic.SendProbe"/>). Con questo, dopo il primo handshake di un modo si controlla che dal tunnel torni
 /// traffico (<see cref="TrafficCheckTimeout"/>). Null = nessun controllo: al modo basta l'handshake, come fino alla 2.4.1.
 /// </param>
+/// <param name="profileChanged">
+/// A ogni passo: se il profilo è appena cambiato su disco (la riconferma dell'icona ha portato un indirizzo nuovo, vedi
+/// <see cref="ProfileAddressUpdater.ApplyPending"/>) restituisce la riga per il registro, e il tunnel acceso si riaccende
+/// col profilo nuovo nello stesso modo; null se non è cambiato niente.
+/// </param>
 public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileResult> loadProfile,
     Func<ClientSettings> loadSettings, Func<DateTime> now, Action<string> log,
     Func<IReadOnlyList<System.Net.IPAddress>>? localAddresses = null,
@@ -150,7 +155,8 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     Func<Uri, CancellationToken, Task<VpnRelayRoute>>? relayRoute = null,
     Func<IReadOnlyList<System.Net.IPAddress>>? localGateways = null,
     Func<string>? serverLanEndpoint = null,
-    Action<System.Net.IPAddress>? tunnelProbe = null)
+    Action<System.Net.IPAddress>? tunnelProbe = null,
+    Func<string?>? profileChanged = null)
 {
     /// <summary>Tentativi della prova di Internet con l'uscita accesa, prima di spegnerla da sola.</summary>
     public const int ExitProbeAttempts = 3;
@@ -367,6 +373,24 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         }
     }
 
+    /// <summary>
+    /// Il profilo su disco è cambiato (indirizzo nuovo dalla riconferma): la riga per il registro, o null. Mai un'eccezione:
+    /// è un aiuto, non deve fermare il servizio (riprova al passo dopo).
+    /// </summary>
+    private string? ProfileChanged()
+    {
+        if (profileChanged is null)
+            return null;
+        try
+        {
+            return profileChanged();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Si sceglie di nuovo il modo dal primo, con un giro nuovo (tempi normali).</summary>
     private void ChooseAgain()
     {
@@ -394,6 +418,17 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             // tardi, si riprova
             _relayMissing = false;
             log($"Riprovo anche il collegamento via HTTPS ({why}).");
+        }
+        if (ProfileChanged() is { } changed)
+        {
+            // l'indirizzo del PC è cambiato sul server (riconferma): quello vecchio il server non lo accetta più, quindi si
+            // riaccende subito anche senza «Riconnetti da solo». Il modo in uso resta: è cambiato l'indirizzo, non la strada
+            log(changed);
+            if (runner.IsRunning)
+            {
+                StopTunnel(t);
+                return true;
+            }
         }
         if (!runner.IsRunning)
             return Start(settings, t);

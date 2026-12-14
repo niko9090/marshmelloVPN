@@ -212,7 +212,10 @@ public static class ConfigFileImporter
         profile.Dns = vpn.Dns;
         profile.PersistentKeepalive = vpn.Keepalive;
         if (vpn.PrivateKey.Length > 0)
+        {
             profile.PrivateKeyProtected = PasswordProtector.Protect(vpn.PrivateKey);
+            profile.LanEndpointAsked = false; // chiave dal file, non dalla registrazione: questo profilo non si riconferma
+        }
         if (vpn.Address.Length > 0)
             profile.Address = vpn.Address;
         else if (serverChanged || (vpn.RequestKeyFromServer && !profile.HasKey))

@@ -120,6 +120,17 @@ internal sealed class NetworkBackend
         _deviceName = null; // se era questo PC, il nome per lo scambio di file si rilegge dall'elenco
     }
 
+    /// <summary>
+    /// La riconferma (<see cref="VpnReconfirmer"/>): richiede al server il profilo di questo PC (<c>POST v1/vpn/devices</c>)
+    /// con nome, chiave pubblica e indirizzo di adesso. Token scaduto: un nuovo accesso e un solo nuovo tentativo.
+    /// </summary>
+    public Task<VpnGrant> RequestDeviceAsync(string name, string publicKey, string address, CancellationToken ct = default)
+        => CallAsync(async (token, c) =>
+        {
+            using var http = new SyncHttp(Account.ServerUrl, handler: _handler);
+            return await http.RequestVpnDeviceAsync(token, name, publicKey, address, c);
+        }, ct);
+
     /// <summary>Toglie dalla rete un PC del proprio account.</summary>
     public async Task RemoveDeviceAsync(string name, CancellationToken ct = default)
     {

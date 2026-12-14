@@ -77,12 +77,16 @@ internal static class ClientServiceHost
                 return;
             }
             using var runner = new VpnTunnelRunner(new WireGuardNtDriver());
-            var supervisor = new ClientSupervisor(runner,
-                () => ClientProfile.Load(ClientPaths.ProfileCandidates(_exeDirectory, _programData)),
+            ClientProfileResult LoadProfile() => ClientProfile.Load(ClientPaths.ProfileCandidates(_exeDirectory, _programData));
+            // riconferma dell'icona: le pubblica chiave pubblica e indirizzo, e applica l'indirizzo nuovo che le dà il server
+            var profileFiles = new ProfileAddressUpdater(ClientPaths.AddressChange(_programData), ClientPaths.PublicProfile(_programData),
+                LoadProfile, Log);
+            var supervisor = new ClientSupervisor(runner, LoadProfile,
                 () => ClientSettings.Load(settingsPath), () => DateTime.UtcNow, Log,
                 relayBridge: () => new VpnRelayBridge(Log), // collegamento di riserva via HTTPS per le reti che bloccano WireGuard
                 serverLanEndpoint: () => VpnServerLan.Read(ClientPaths.ServerLan(_programData)), // il server ha cambiato macchina: lo si segue
-                tunnelProbe: TunnelTraffic.SendProbe); // dopo l'handshake si controlla che dal tunnel torni traffico
+                tunnelProbe: TunnelTraffic.SendProbe, // dopo l'handshake si controlla che dal tunnel torni traffico
+                profileChanged: profileFiles.ApplyPending); // indirizzo cambiato sul server: vpn.conf riscritto, tunnel riacceso
             var hostNames = NewHostNames();
             using var peers = new PeerAgent(Log);
             var guard = new ServiceStepGuard(() => DateTime.UtcNow, Log); // un errore imprevisto in un passo non ferma il servizio
@@ -96,6 +100,7 @@ internal static class ClientServiceHost
                         if (!supervisor.Tick())
                             return false;
                         var active = supervisor.ActiveProfile;
+                        profileFiles.Publish(active);
                         hostNames.Sync(active is not null, active?.AllowedIPs, DateTime.UtcNow);
                         if (active is not null && WireGuardConfig.TryParseCidr(active.Address, out var ip, out _))
                             peers.Listen(System.Net.IPAddress.Parse(ip));

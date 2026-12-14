@@ -164,10 +164,20 @@ public sealed class SyncHttp : IDisposable
     }
 
     /// <summary>Chiede la VPN per questo PC: manda nome e chiave PUBBLICA; stesso PC = stessa risposta.</summary>
-    public async Task<VpnGrant> RequestVpnDeviceAsync(string token, string pcName, string publicKey, CancellationToken ct = default)
+    public Task<VpnGrant> RequestVpnDeviceAsync(string token, string pcName, string publicKey, CancellationToken ct = default)
+        => RequestVpnDeviceAsync(token, pcName, publicKey, null, ct);
+
+    /// <summary>
+    /// Come sopra, con in più l'indirizzo che il PC ha adesso (<paramref name="address"/>, «10.66.0.N»; la riconferma di
+    /// rdpm-sync 1.4.0): se il server deve creare il PC di nuovo (tolto per inattività o eliminato) gli ridà quello, quando è
+    /// libero. Vuoto o null: il campo non si manda, come prima. Un server più vecchio lo ignora.
+    /// </summary>
+    public async Task<VpnGrant> RequestVpnDeviceAsync(string token, string pcName, string publicKey, string? address, CancellationToken ct = default)
     {
         using var req = Authorized(HttpMethod.Post, "v1/vpn/devices", token);
-        req.Content = JsonContent.Create(new { name = pcName, publicKey });
+        req.Content = string.IsNullOrEmpty(address)
+            ? JsonContent.Create(new { name = pcName, publicKey })
+            : JsonContent.Create(new { name = pcName, publicKey, address });
         using var r = await SendAsync(req, ct);
         if (!r.IsSuccessStatusCode)
             throw await ErrorAsync(r, ct);

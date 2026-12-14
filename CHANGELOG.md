@@ -1,5 +1,19 @@
 # Novità di marshmelloVPN
 
+## 2.8.0
+
+**Il PC si riconferma da solo nella rete**
+- Un minuto dopo l'accensione della VPN e poi ogni 15 minuti, l'icona chiede al server di confermare questo PC. Serve il
+  server rdpm-sync 1.4.0, che toglie dalla rete i PC che non si fanno sentire da tempo: un PC tolto così, o eliminato per
+  sbaglio dalla plancia, torna da solo appena si riaccende, di solito con lo stesso indirizzo.
+- Se dalla plancia cambi l'indirizzo di un PC, quel PC lo prende da solo: il servizio aggiorna il profilo e riaccende la
+  VPN per qualche secondo. Se cambi solo il nome, si salva senza spegnere niente.
+- Se il server non risponde, o rifiuta (per esempio perché il PC è stato spostato in un altro account), non cambia niente:
+  si riprova 15 minuti dopo, e nel registro del servizio resta una riga sola, non una ogni volta.
+- Serve l'account nell'icona. I profili caricati da un file .conf, senza account, non si riconfermano mai.
+- La chiave privata del PC non lascia mai il profilo protetto: l'icona legge solo la parte pubblica, che il servizio
+  scrive in un file che gli utenti possono leggere ma non cambiare.
+
 ## 2.7.0
 
 **Aggiornamento da lontano: barra, versione confermata e pulsante sulla riga**

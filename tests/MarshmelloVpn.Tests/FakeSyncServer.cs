@@ -9,17 +9,24 @@ namespace MarshmelloVpn.Tests;
 
 /// <summary>
 /// Server finto in-process con la sola parte del contratto rdpm-sync che usa il client VPN (docs/contratto-marshmellovpn.md):
-/// <c>POST /v1/register</c>, <c>/v1/login</c>, <c>/v1/logout</c>, <c>/v1/vpn/devices</c>. Il server vero sta nel repository
-/// RdpManager (server/rdpm-sync); qui servono solo le risposte e i codici di errore del contratto.
+/// <c>POST /v1/register</c>, <c>/v1/login</c>, <c>/v1/logout</c>, <c>/v1/vpn/devices</c>, <c>GET /v1/vpn/overview</c>. Il server
+/// vero sta nel repository RdpManager (server/rdpm-sync); qui servono solo le risposte e i codici di errore del contratto.
+/// Per le prove della riconferma ci sono anche le azioni della plancia web (sposta, rinomina, togli), i peer messi a mano e
+/// i guasti (503, server giù, token scaduti).
 /// </summary>
 public sealed class FakeSyncServer : IAsyncDisposable
 {
     public sealed record Peer(string Account, string Name, string PublicKey, string Address);
 
+    /// <summary>Una richiesta arrivata: metodo, percorso, esito e corpo (JSON, vuoto se non c'era).</summary>
+    public sealed record Request(string Method, string Path, int Status, string Body);
+
     private readonly object _lock = new();
     private readonly Dictionary<string, string> _accounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _tokens = [];
     private readonly List<Peer> _peers = [];
+    private readonly List<Peer> _manual = [];
+    private readonly List<Request> _requests = [];
     private readonly WebApplication _app;
 
     /// <summary>Codice di registrazione richiesto (null = registrazione aperta).</summary>
@@ -36,12 +43,89 @@ public sealed class FakeSyncServer : IAsyncDisposable
         get { lock (_lock) return _peers.ToList(); }
     }
 
+    /// <summary>Tutte le richieste arrivate, in ordine.</summary>
+    public IReadOnlyList<Request> Requests
+    {
+        get { lock (_lock) return _requests.ToList(); }
+    }
+
+    /// <summary>Le richieste a <c>POST /v1/vpn/devices</c> e le risposte.</summary>
+    public IReadOnlyList<Request> DeviceRequests => Requests.Where(r => r.Method == "POST" && r.Path == "/v1/vpn/devices").ToList();
+
+    /// <summary>Gli accessi (<c>POST /v1/login</c>) riusciti.</summary>
+    public int Logins => Requests.Count(r => r.Path == "/v1/login" && r.Status == 200);
+
+    /// <summary><c>POST /v1/vpn/devices</c> risponde con questo errore (null = normale).</summary>
+    public (HttpStatusCode Status, string Code)? DevicesFailure { get; set; }
+
+    /// <summary><c>POST /v1/vpn/devices</c> risponde sempre 401, anche con un token appena preso.</summary>
+    public bool DevicesAlwaysUnauthorized { get; set; }
+
+    /// <summary>Il server è giù: ogni connessione si chiude senza risposta.</summary>
+    public bool Down { get; set; }
+
+    /// <summary>Tutti i token scadono (come dopo un riavvio del server o un cambio di password).</summary>
+    public void ExpireTokens()
+    {
+        lock (_lock) _tokens.Clear();
+    }
+
+    /// <summary>Plancia: nuovo indirizzo per un PC (10.66.0.N/32).</summary>
+    public void SetAddress(string name, string address) => Change(name, p => p with { Address = address });
+
+    /// <summary>Plancia: nuovo nome per un PC.</summary>
+    public void Rename(string name, string newName) => Change(name, p => p with { Name = newName });
+
+    /// <summary>Plancia o scadenza: il PC sparisce dalla rete (riga e peer tolti, indirizzo di nuovo libero).</summary>
+    public void Remove(string name)
+    {
+        lock (_lock) _peers.RemoveAll(p => p.Name == name);
+    }
+
+    /// <summary>Un PC già registrato direttamente (anche in un altro account).</summary>
+    public void AddPeer(Peer peer)
+    {
+        lock (_lock) _peers.Add(peer);
+    }
+
+    /// <summary>Un peer messo a mano in wg0.conf, fuori dal blocco gestito: nell'elenco con l'id <c>wg-…</c> e senza account.</summary>
+    public void AddManualPeer(string name, string publicKey, string address)
+    {
+        lock (_lock) _manual.Add(new Peer("", name, publicKey, address));
+    }
+
+    private void Change(string name, Func<Peer, Peer> change)
+    {
+        lock (_lock)
+        {
+            int i = _peers.FindIndex(p => p.Name == name);
+            if (i < 0)
+                throw new InvalidOperationException("PC non trovato: " + name);
+            _peers[i] = change(_peers[i]);
+        }
+    }
+
     public FakeSyncServer()
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         _app = builder.Build();
+        _app.Use(async (ctx, next) =>
+        {
+            if (Down)
+            {
+                ctx.Abort();
+                return;
+            }
+            ctx.Request.EnableBuffering();
+            string body;
+            using (var reader = new StreamReader(ctx.Request.Body, leaveOpen: true))
+                body = await reader.ReadToEndAsync();
+            ctx.Request.Body.Position = 0;
+            await next(ctx);
+            lock (_lock) _requests.Add(new Request(ctx.Request.Method, ctx.Request.Path.Value ?? "", ctx.Response.StatusCode, body));
+        });
         _app.MapPost("/v1/register", Register);
         _app.MapPost("/v1/login", Login);
         _app.MapPost("/v1/logout", (HttpRequest req) =>
@@ -50,6 +134,7 @@ public sealed class FakeSyncServer : IAsyncDisposable
             return Results.NoContent();
         });
         _app.MapPost("/v1/vpn/devices", Devices);
+        _app.MapGet("/v1/vpn/overview", Overview);
     }
 
     public async Task<FakeSyncServer> StartAsync()
@@ -111,11 +196,14 @@ public sealed class FakeSyncServer : IAsyncDisposable
     {
         string? account;
         lock (_lock) account = _tokens.GetValueOrDefault(Bearer(req) ?? "");
-        if (account is null)
+        if (account is null || DevicesAlwaysUnauthorized)
             return Error(HttpStatusCode.Unauthorized, "unauthorized", "Token mancante o scaduto.");
+        if (DevicesFailure is { } failure)
+            return Error(failure.Status, failure.Code, "Errore finto del server.");
         var body = await Body(req);
         var name = Str(body, "name");
         var key = Str(body, "publicKey");
+        var wanted = Str(body, "address");
         if (name.Length is 0 or > 64)
             return Error(HttpStatusCode.BadRequest, "invalid_name", "Nome del PC non valido.");
         if (key.Length != 44)
@@ -124,18 +212,26 @@ public sealed class FakeSyncServer : IAsyncDisposable
         int status;
         lock (_lock)
         {
-            if (_peers.FirstOrDefault(p => p.PublicKey == key && !p.Account.Equals(account, StringComparison.OrdinalIgnoreCase)) is not null)
-                return Error(HttpStatusCode.Conflict, "key_in_use", "Chiave di un altro account.");
-            var existing = _peers.FindIndex(p => p.Account.Equals(account, StringComparison.OrdinalIgnoreCase) && p.Name == name);
-            if (existing >= 0)
+            // come rdpm-sync: prima la chiave (stesso PC: stessa risposta; di un altro account: 409), poi il nome
+            // (stesso nome, chiave nuova: PC reinstallato), altrimenti un PC nuovo
+            var byKey = _peers.FindIndex(p => p.PublicKey == key);
+            var byName = _peers.FindIndex(p => p.Account.Equals(account, StringComparison.OrdinalIgnoreCase) && p.Name == name);
+            if (byKey >= 0)
             {
-                peer = _peers[existing] with { PublicKey = key }; // stesso nome: stesso indirizzo, chiave sostituita
-                _peers[existing] = peer;
+                if (!_peers[byKey].Account.Equals(account, StringComparison.OrdinalIgnoreCase))
+                    return Error(HttpStatusCode.Conflict, "key_in_use", "Chiave di un altro account.");
+                peer = _peers[byKey];
+                status = 200;
+            }
+            else if (byName >= 0)
+            {
+                peer = _peers[byName] with { PublicKey = key }; // stesso nome: stesso indirizzo, chiave sostituita
+                _peers[byName] = peer;
                 status = 200;
             }
             else
             {
-                peer = new Peer(account, name, key, $"10.66.0.{_peers.Count + 2}/32");
+                peer = new Peer(account, name, key, FreeAddress(wanted));
                 _peers.Add(peer);
                 status = 201;
             }
@@ -145,6 +241,43 @@ public sealed class FakeSyncServer : IAsyncDisposable
             name = peer.Name, address = peer.Address, serverPublicKey = ServerPublicKey, endpoint = Endpoint,
             allowedIPs = "10.66.0.0/24", dns = Dns, persistentKeepalive = 25, lanEndpoint = LanEndpoint,
         }, statusCode: status);
+    }
+
+    /// <summary>L'indirizzo chiesto (10.66.0.N o 10.66.0.N/32, N da 2 a 254) se è libero, altrimenti il primo libero.</summary>
+    private string FreeAddress(string wanted)
+    {
+        var used = _peers.Concat(_manual).Select(p => p.Address.Split('/')[0]).ToHashSet();
+        var ip = wanted.Split('/')[0];
+        if (ip.StartsWith("10.66.0.", StringComparison.Ordinal) && int.TryParse(ip[8..], out int n) && n is >= 2 and <= 254
+            && !used.Contains(ip))
+            return ip + "/32";
+        for (int i = 2; i <= 254; i++)
+            if (!used.Contains($"10.66.0.{i}"))
+                return $"10.66.0.{i}/32";
+        throw new InvalidOperationException("rete piena");
+    }
+
+    private IResult Overview(HttpRequest req)
+    {
+        string? account;
+        lock (_lock) account = _tokens.GetValueOrDefault(Bearer(req) ?? "");
+        if (account is null)
+            return Error(HttpStatusCode.Unauthorized, "unauthorized", "Token mancante o scaduto.");
+        lock (_lock)
+        {
+            var devices = _peers.Select((p, i) => new
+                {
+                    name = p.Name, address = p.Address.Split('/')[0], connected = true, lastContact = (DateTimeOffset?)null,
+                    deviceId = "dev-" + (i + 1), owner = p.Account,
+                })
+                .Concat(_manual.Select(m => new
+                {
+                    name = m.Name, address = m.Address.Split('/')[0], connected = true, lastContact = (DateTimeOffset?)null,
+                    deviceId = MarshmelloVpn.Core.VpnReconfirm.ManualDeviceId(m.PublicKey), owner = "",
+                }))
+                .ToList();
+            return Results.Json(new { network = "10.66.0.0/24", lanEndpoint = LanEndpoint, devices });
+        }
     }
 
     public async ValueTask DisposeAsync()

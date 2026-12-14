@@ -17,7 +17,7 @@ di quel repository. marshmelloVPN usa solo questa parte:
 | `POST /v1/account/password` (Bearer) `{"currentSecret","newSecret"}` | «Cambia password…» e «Scegli la tua password»; senza documento: con le connessioni di RdpManager risponde `409 document_required` | `SyncHttp.ChangePasswordAsync` |
 | `POST /v1/vpn/devices/<nome>/sposta` (Bearer del **nuovo** account) `{"fromUsername","fromSecret"}` → `{"name"}` | «Cambia utente…»: il PC passa al nuovo account (stessa chiave e indirizzo); `fromSecret` è il segreto derivato del vecchio account, mai la password | `SyncHttp.MoveDeviceAsync` |
 | `POST /v1/logout` (Bearer) | uscita dall'account | `SyncHttp.LogoutAsync` |
-| `POST /v1/vpn/devices` (Bearer) `{"name","publicKey"}` → `{"name","address","serverPublicKey","endpoint","allowedIPs","dns","persistentKeepalive","lanEndpoint"}` | registrazione del PC nella VPN: al server va solo la chiave **pubblica** | `SyncHttp.RequestVpnDeviceAsync` |
+| `POST /v1/vpn/devices` (Bearer) `{"name","publicKey","address"}` → `{"name","address","serverPublicKey","endpoint","allowedIPs","dns","persistentKeepalive","lanEndpoint"}` | registrazione del PC nella VPN e riconferma (sotto): al server va solo la chiave **pubblica**. `address` (facoltativo, `10.66.0.N` senza `/32`) è l'indirizzo che il PC ha adesso: se il server deve ricreare il PC gli ridà quello, quando è libero. La registrazione non lo manda; un server più vecchio lo ignora | `SyncHttp.RequestVpnDeviceAsync` |
 
 - Errori: corpo JSON `{"error":"<codice>","message":"..."}`; il client decide sempre sul **codice** (`account_exists`,
   `registration_disabled`, `invalid_registration_code`, `invalid_credentials`, `unauthorized`, `vpn_disabled`...).
@@ -57,6 +57,30 @@ di quel repository. marshmelloVPN usa solo questa parte:
   torna al relay; la prossima riprova solo dopo un cambio di rete o un riavvio del servizio). Un giro completo dei modi
   senza handshake: il tentativo dopo dura 2 minuti in più. Codice: `src/MarshmelloVpn.Core/VpnRelay.cs`,
   `VpnRelayBridge.cs`, `VpnRelayRoute.cs` e `src/RdpManagerVpn/ClientSupervisor.cs`.
+- **La riconferma** (dalla 2.8.0, per rdpm-sync 1.4.0, che toglie dalla rete i PC inattivi): l'icona richiede al server
+  il profilo di questo PC con `POST /v1/vpn/devices` `{"name","publicKey","address"}` un minuto dopo il suo avvio e dopo
+  ogni accensione della VPN, poi ogni 15 minuti (se non si può ancora, per esempio perché l'elenco dei PC non è ancora
+  arrivato, si riguarda ogni 10 secondi, senza chiamate al server). Così un PC tolto per inattività o eliminato dalla plancia torna da solo
+  (di solito con lo stesso indirizzo), e i cambi fatti dalla plancia arrivano al PC. La fa l'icona perché ha l'account
+  (cifrato per l'utente); chiave pubblica e indirizzo li legge da `profilo-pubblico.txt` (sezione 3), scritto dal
+  servizio: la chiave privata non esce mai da `vpn.conf`. Esiti:
+  - `200`/`201` con un altro `address`: l'icona lo scrive in `indirizzo-nuovo.txt` (sezione 3); il servizio riscrive la
+    sola riga `Address` di `vpn.conf` e riaccende il tunnel (anche senza «Riconnetti da solo»). Indirizzi accettati: `/32`,
+    nella stessa `/24` di quello attuale, ultimo numero da 2 a 254;
+  - solo un altro `name`: si salva (in `%LOCALAPPDATA%\RdpManagerVPN\riconferma.json`, il segno «PC dell'account» con
+    chiave pubblica, server, utente e nome, e nel profilo dell'utente `vpn.json`) senza toccare il tunnel;
+  - niente di diverso: niente;
+  - `401 unauthorized`: un nuovo accesso e un solo nuovo tentativo (come ogni chiamata con il token);
+  - `409` (`key_in_use`, `too_many_devices`, `network_full`), `503`, rete giù o risposta non valida: non si cambia niente
+    e si riprova al giro dopo; la stessa riga nel registro non si ripete.
+
+  Si riconferma solo un PC dell'account: uno che l'icona ha visto nell'elenco dei PC (`GET /v1/vpn/overview`) come PC
+  dell'account (`deviceId` `dev-…`, `owner` = l'utente, stesso indirizzo, collegato insieme a questo tunnel), oppure uno
+  il cui profilo dell'utente è nato dalla registrazione con la stessa chiave. Mai: senza account, con un profilo importato
+  da file, o se l'elenco lo mostra messo a mano in `wg0.conf` (`deviceId` `wg-` + i primi 16 caratteri esadecimali
+  minuscoli di SHA256 della chiave pubblica): il server lo prenderebbe per un PC nuovo. Le righe vanno in
+  `servizio.log` con il prefisso `Icona:`. Codice: `src/MarshmelloVpn.Core/VpnReconfirm.cs`,
+  `src/RdpManagerVpn/VpnReconfirmer.cs` (icona) e `ProfileAddressUpdater.cs` (servizio).
 - Le prove usano un server finto con le stesse risposte (`tests/MarshmelloVpn.Tests/FakeSyncServer.cs`).
 
 ## 2. File di configurazione `.rdpmconfig`
@@ -109,9 +133,11 @@ Questi nomi non cambiano dalla 1.x (quando il client stava nel repository RdpMan
 | Servizio Windows | `RdpManagerVpnClient` (nome visualizzato «marshmelloVPN»; `RdpManagerVpn.exe --servizio`, account SYSTEM, avvio automatico). Gli utenti possono leggerne lo stato, avviarlo e fermarlo. |
 | Programma | `RdpManagerVpn.exe` nella cartella d'installazione (`{autopf}\RdpManager VPN`, di solito `C:\Program Files\RdpManager VPN`) |
 | Chiave di disinstallazione | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{3B1E6C52-8A4D-4F0B-9D27-5C61A7E0F4B9}_is1` (vista a 64 bit), con `InstallLocation` (cartella, con la barra finale) e `DisplayVersion` (per esempio `2.0.0`) |
-| Profilo del tunnel | `%ProgramData%\RdpManagerVPN\vpn.conf`, leggibile **solo** da SYSTEM e amministratori (contiene la chiave privata). Formato .conf di WireGuard; nella sezione `[Peer]` anche le chiavi facoltative `LanEndpoint` (IP:porta del server nella sua LAN) e `Relay` (`wss://…` del collegamento via HTTPS; se manca o non è valido: `wss://<host dell'endpoint>:8443/v1/vpn/relay`. Un `Relay` sbagliato non rende mai invalido il profilo: si ignora, con un avviso nel registro del servizio) |
+| Profilo del tunnel | `%ProgramData%\RdpManagerVPN\vpn.conf`, leggibile **solo** da SYSTEM e amministratori (contiene la chiave privata). Formato .conf di WireGuard; nella sezione `[Peer]` anche le chiavi facoltative `LanEndpoint` (IP:porta del server nella sua LAN) e `Relay` (`wss://…` del collegamento via HTTPS; se manca o non è valido: `wss://<host dell'endpoint>:8443/v1/vpn/relay`. Un `Relay` sbagliato non rende mai invalido il profilo: si ignora, con un avviso nel registro del servizio). Dalla 2.8.0 il servizio può riscriverne la sola riga `Address` (riconferma, sezione 1) |
 | Impostazioni | `%ProgramData%\RdpManagerVPN\impostazioni.json` (`AvviaConWindows`, `RiconnettiDaSolo`, `UscitaDaCasa`, `SempreViaHttps`: «Collegamento sempre via HTTPS» invece di automatico) |
 | Indirizzo del server nella sua rete | `%ProgramData%\RdpManagerVPN\endpoint-lan.txt`: una riga `IP:porta` (IPv4), quella che il server pubblica adesso in `lanEndpoint`. Lo scrive l'icona quando legge l'elenco dei PC (solo se cambia; lo toglie se il server non lo pubblica più) e lo legge il servizio: vale al posto del `LanEndpoint` di `vpn.conf`, che non si riscrive. Se cambia mentre il tunnel è acceso e il PC è nella rete del server, il servizio riaccende il tunnel con l'indirizzo nuovo. Assente, illeggibile o non valido: vale `vpn.conf`. Un valore sbagliato non è un rischio: WireGuard riconosce il server dalla chiave, e se lì non risponde nessuno dopo 20 secondi si passa all'endpoint pubblico |
+| Parte pubblica del profilo | `%ProgramData%\RdpManagerVPN\profilo-pubblico.txt` (dalla 2.8.0): due righe `chiave=<chiave pubblica>` e `indirizzo=<Address>` del profilo acceso. Lo scrive il servizio (file temporaneo e poi al suo posto) con permessi propri: SYSTEM e amministratori tutto, gli utenti solo lettura; si riscrive quando cambia e alla prima accensione dopo l'avvio del servizio. L'icona lo usa per la riconferma solo se proprietario e permessi di scrittura sono soltanto di SYSTEM e amministratori (la cartella lascia modificare gli utenti): altrimenti non riconferma |
+| Indirizzo nuovo dalla riconferma | `%ProgramData%\RdpManagerVPN\indirizzo-nuovo.txt` (dalla 2.8.0): tre righe `chiave=`, `da=` e `a=` (indirizzi con `/32`). Lo scrive l'icona quando il server dà a questo PC un altro indirizzo; il servizio lo legge e lo toglie al passo dopo, e riscrive la riga `Address` di `vpn.conf` solo se la chiave è quella del profilo, `da` è l'indirizzo che ha adesso e `a` è nella stessa `/24` (ultimo numero 2-254). Altrimenti lo ignora, con una riga nel registro (una sola per richiesta). Non contiene segreti; un valore sbagliato al massimo cambia l'indirizzo di questo PC nella rete della VPN, e la riconferma dopo lo rimette a posto |
 | Registro del servizio | `%ProgramData%\RdpManagerVPN\servizio.log`; oltre 5 MB diventa `servizio.log.1` (il vecchio si sovrascrive) e si riparte da un file nuovo |
 | Avvio dell'icona | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`, valore `RdpManagerVPN` = `"...\RdpManagerVpn.exe" --avvio-automatico` |
 | Adattatore di rete | `RdpManagerVPN` (wireguard-nt) |

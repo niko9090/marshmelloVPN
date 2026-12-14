@@ -32,6 +32,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private readonly NetworkBackend _net;
     private readonly IncomingFilesCoordinator _incoming;
     private readonly NetworkWatcher _watcher;
+    private readonly VpnReconfirmer _reconfirm;
     private readonly System.Windows.Forms.Timer _watchTimer = new() { Interval = (int)NetworkWatcher.Interval.TotalMilliseconds };
     private readonly System.Windows.Forms.Timer _filesTimer = new() { Interval = VpnFileModel.CheckSeconds * 1000 };
     private readonly ToolStripMenuItem _messagesItem = new("Messaggi ricevuti…");
@@ -107,6 +108,16 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             var (title, text) = PresenceWatcher.Balloon(changes);
             ShowBalloon(text, ShowPlancia, ToolTipIcon.Info, title);
         };
+        // riconferma: un minuto dopo l'avvio (dell'icona o del servizio) e poi ogni 15 minuti l'icona richiede al server il
+        // profilo di questo PC; un indirizzo nuovo lo passa al servizio, che riaccende il tunnel (righe in servizio.log)
+        _reconfirm = new VpnReconfirmer(() => DateTime.UtcNow,
+            () => VpnPcIdentity.Parse(ProtectedFile.ReadTrusted(ClientPaths.PublicProfile(programData), VpnPcIdentity.MaxFileBytes)),
+            () => _net.Account.SignedIn && !_net.IsStopped ? _net.Account : null,
+            () => _lastState == TunnelState.Acceso && _lastDetails?.LastHandshakeUtc is { } hs
+                  && DateTime.UtcNow - hs < ServicePolicy.HandshakeTimeout,
+            _net.RequestDeviceAsync, ClientConfigApplier.DefaultWorkFolder(), ClientPaths.AddressChange(programData),
+            line => ServiceLog.Append(ClientPaths.Log(programData), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Icona: {line}"));
+        _net.DevicesLoaded += _reconfirm.ObserveDevices;
         _programData = programData;
         _exePath = exePath;
         _autoStart = new AutoStartManager(new RegistryRunStore(), exePath);
@@ -140,6 +151,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _icon.Visible = true;
         _icon.DoubleClick += (_, _) => ShowPlancia();
         _timer.Tick += async (_, _) => { Refresh(); await ReplyAfterRemoteUpdateAsync(); }; // l'avanzamento esce ogni 2 s
+        _timer.Tick += async (_, _) => await _reconfirm.TickAsync(); // guarda se è ora della riconferma (niente rete se non lo è)
         _timer.Start();
         // aggiornamenti: un controllo poco dopo l'avvio, poi ogni 12 ore (il timer guarda ogni minuto se è ora)
         _icon.BalloonTipClicked += (_, _) => { var action = _balloonAction; _balloonAction = null; action?.Invoke(); };
@@ -247,6 +259,8 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         }
         var text = ClientStatusText.Describe(state, details, DateTime.UtcNow, installed);
         var profile = ClientProfile.Load(ClientPaths.ProfileCandidates(Path.GetDirectoryName(_exePath)!, _programData));
+        if (state == TunnelState.Acceso && _lastState != TunnelState.Acceso)
+            _reconfirm.ServiceStarted(); // VPN appena accesa: riconferma fra un minuto
         _lastState = state;
         _lastDetails = details;
         _lastText = text;

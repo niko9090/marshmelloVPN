@@ -16,6 +16,10 @@ public static class ClientPaths
     public static string Names(string programData) => Path.Combine(DataDirectory(programData), MarshmelloVpn.Core.VpnHostNames.FileName);
     /// <summary>L'indirizzo del server nella sua rete come lo pubblica il server adesso, scritto dall'icona (vedi <see cref="MarshmelloVpn.Core.VpnServerLan"/>).</summary>
     public static string ServerLan(string programData) => Path.Combine(DataDirectory(programData), MarshmelloVpn.Core.VpnServerLan.FileName);
+    /// <summary>La parte pubblica del profilo (chiave pubblica e indirizzo), scritta dal servizio per la riconferma dell'icona (vedi <see cref="MarshmelloVpn.Core.VpnPcIdentity"/>).</summary>
+    public static string PublicProfile(string programData) => Path.Combine(DataDirectory(programData), MarshmelloVpn.Core.VpnPcIdentity.FileName);
+    /// <summary>L'indirizzo nuovo dato dal server alla riconferma, scritto dall'icona per il servizio (vedi <see cref="MarshmelloVpn.Core.VpnAddressChange"/>).</summary>
+    public static string AddressChange(string programData) => Path.Combine(DataDirectory(programData), MarshmelloVpn.Core.VpnAddressChange.FileName);
 
     /// <summary>Dove cercare il profilo, in ordine: accanto all'exe, poi in %ProgramData%\RdpManagerVPN.</summary>
     public static IReadOnlyList<string> ProfileCandidates(string exeDirectory, string programData)
