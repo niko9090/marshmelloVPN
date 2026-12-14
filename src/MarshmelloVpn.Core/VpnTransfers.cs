@@ -57,6 +57,12 @@ public sealed class VpnTransferRecord
     public string FileId { get; set; } = "";
     public string Folder { get; set; } = "";
     public string PartPath { get; set; } = "";
+    /// <summary>
+    /// Invio: <c>complete</c> è già partito (o è riuscito). Da qui un 404 sul caricamento vuol dire che il destinatario l'ha
+    /// già ritirato o rifiutato: non si ricomincia da capo.
+    /// </summary>
+    public bool Completing { get; set; }
+
     /// <summary>Il file è già salvato col suo nome: manca solo la conferma al server (<c>done</c>).</summary>
     public string SavedPath { get; set; } = "";
 }
@@ -460,11 +466,32 @@ public sealed class VpnTransferManager : IDisposable
             Raise(); // di un altro account: sul server lo toglie la scadenza
             return;
         }
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        // DELETE può aspettare sul server un complete in corso (l'impronta di tutto il file): tempo lungo
+        using var cts = new CancellationTokenSource(VpnFileTransferClient.CloseTimeout + TimeSpan.FromMinutes(1));
         try
         {
             if (r.Kind == VpnTransferKind.Send && r.UploadId.Length > 0)
-                await _session.CallAsync(async (c, token, ct) => { await c.DeleteUploadAsync(token, r.UploadId, ct); return true; }, cts.Token);
+            {
+                try
+                {
+                    await _session.CallAsync(async (c, token, ct) => { await c.DeleteUploadAsync(token, r.UploadId, ct); return true; }, cts.Token);
+                }
+                catch (SyncServerException ex) when (ex.Code == UploadClosed)
+                {
+                    Notify(VpnTransferText.TooLateToCancelText(r.Name, r.PeerName), null); // ormai lo può solo rifiutare lui
+                }
+                catch (SyncServerException ex) when (ex.Status == HttpStatusCode.NotFound)
+                {
+                    if (r.Completing)
+                        Notify(VpnTransferText.ProbablyReceivedText(r.Name, r.PeerName), null);
+                }
+                catch (Exception ex) when (ex is SyncUnreachableException or SyncServerException or HttpRequestException
+                                               or InvalidOperationException or OperationCanceledException)
+                {
+                    // non si sa se il server l'ha tolto: se l'invio era alla fine il file può arrivare lo stesso
+                    Notify(VpnTransferText.CancelUnsureText(r.Name, r.PeerName), null);
+                }
+            }
             else if (r.Kind == VpnTransferKind.Receive)
             {
                 if (r.SavedPath.Length == 0)
@@ -514,7 +541,8 @@ public sealed class VpnTransferManager : IDisposable
     {
         SyncUnreachableException or HttpRequestException => true,
         SyncServerException s => s.Code == "part_corrupt"
-            || s.Status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
+            || s.Status == HttpStatusCode.RequestTimeout
+            || (s.Status == HttpStatusCode.TooManyRequests && s.Code != "too_many_files")
             || ((int)s.Status >= 500 && s.Status != HttpStatusCode.InsufficientStorage),
         _ => false,
     };
@@ -526,7 +554,8 @@ public sealed class VpnTransferManager : IDisposable
         var r = t.Record;
         while (true)
         {
-            CheckSource(r);
+            if (!r.Completing)
+                CheckSource(r); // dopo complete i byte sono già tutti sul server: il file locale non conta più
             HashSet<int> received;
             if (r.UploadId.Length == 0)
             {
@@ -556,24 +585,54 @@ public sealed class VpnTransferManager : IDisposable
                 }
                 catch (SyncServerException ex) when (ex.Status == HttpStatusCode.NotFound)
                 {
-                    StartOver(t);
+                    if (Gone(t))
+                        return;
                     continue;
                 }
             }
             SetDone(t, received.Sum(n => PartLength(r.Size, r.PartSize, n)));
             try
             {
-                await SendPartsAsync(t, received, ct);
+                if (!r.Completing)
+                {
+                    try
+                    {
+                        await SendPartsAsync(t, received, ct);
+                    }
+                    catch (SyncServerException ex) when (ex.Code == UploadClosed)
+                    {
+                        // il server ha già tutto ed è completo: niente più pezzi, complete risponde 201
+                    }
+                }
                 await CompleteAsync(t, ct);
             }
             catch (SyncServerException ex) when (ex.Status == HttpStatusCode.NotFound)
             {
-                StartOver(t);
+                if (Gone(t))
+                    return;
                 continue;
             }
             Finish(t, VpnFileModel.SentText(r.PeerName, r.Name), null);
             return;
         }
+    }
+
+    private const string UploadClosed = "upload_closed";
+
+    /// <summary>
+    /// 404 sul caricamento. Dopo <c>complete</c> (<see cref="VpnTransferRecord.Completing"/>) vuol dire che il destinatario
+    /// l'ha già ritirato o rifiutato: si chiude dicendolo, senza rimandare il file (vero). Prima vuol dire che il server
+    /// l'ha scaduto: si ricomincia da capo (falso), una volta sola.
+    /// </summary>
+    private bool Gone(Transfer t)
+    {
+        if (t.Record.Completing)
+        {
+            Finish(t, VpnTransferText.ProbablyReceivedText(t.Record.Name, t.Record.PeerName), null);
+            return true;
+        }
+        StartOver(t);
+        return false;
     }
 
     /// <summary>
@@ -642,21 +701,40 @@ public sealed class VpnTransferManager : IDisposable
         });
     }
 
-    /// <summary>Fine dell'invio; se il server dice che manca qualche pezzo (409), si mandano quelli e si riprova (tre volte).</summary>
+    /// <summary>
+    /// Fine dell'invio. Prima si salva <see cref="VpnTransferRecord.Completing"/>: da qui un 404 vuol dire «già ritirato».
+    /// Il server calcola l'impronta di tutto il file (minuti per i file grandi): tempo lungo, e se la connessione cade si
+    /// richiama (un complete ripetuto aspetta il primo e risponde 201). Solo <c>409 parts_missing</c> fa rimandare i pezzi
+    /// che mancano (al più tre volte).
+    /// </summary>
     private async Task CompleteAsync(Transfer t, CancellationToken ct)
     {
         var r = t.Record;
         for (int round = 0; ; round++)
         {
+            r.Completing = true;
+            Save(r);
+            SetMessage(t, VpnTransferText.CompletingText);
             try
             {
                 await RetryAsync(t, c => Call(async (cl, token, cc) => { await cl.CompleteUploadAsync(token, r.UploadId, cc); return true; }, c), ct);
+                SetMessage(t, "");
                 return;
             }
-            catch (SyncServerException ex) when (ex.Status == HttpStatusCode.Conflict && round < 3)
+            catch (SyncServerException ex) when (ex.Status == HttpStatusCode.Conflict && ex.Code == "parts_missing" && round < 3)
             {
+                r.Completing = false;
+                Save(r);
+                SetMessage(t, "");
                 var status = await RetryAsync(t, c => Call((cl, token, cc) => cl.GetUploadAsync(token, r.UploadId, cc), c), ct);
-                await SendPartsAsync(t, [.. status.Received], ct);
+                try
+                {
+                    await SendPartsAsync(t, [.. status.Received], ct);
+                }
+                catch (SyncServerException closed) when (closed.Code == UploadClosed)
+                {
+                    // completato nel frattempo
+                }
             }
         }
     }
@@ -707,10 +785,9 @@ public sealed class VpnTransferManager : IDisposable
                 {
                     await DownloadPartsAsync(t, parts, ct);
                 }
-                catch (SyncServerException ex) when (ex.Status is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed
-                                                     && parts.Received.Count == 0 && parts.Sha256.Length == 0)
+                catch (SyncServerException ex) when (VpnFileTransferClient.UnknownRoute(ex) && parts.Received.Count == 0 && parts.Sha256.Length == 0)
                 {
-                    // /content non c'è (server vecchio) o il file non c'è più: la rotta di prima sa dirlo
+                    // /content non c'è (server vecchio, 404 senza JSON o 405): la rotta di prima
                     DeletePartial(r);
                     await ReceiveWholeAsync(t, file, ct);
                     return;
@@ -720,10 +797,12 @@ public sealed class VpnTransferManager : IDisposable
                     DeletePartial(r);
                     throw new TransferStop(VpnFileModel.ReceiveError(ex), remove: true);
                 }
+                if (parts.Sha256.Length == 0)
+                    break; // file arrivato sul server prima della 1.4.0: niente impronta da confrontare, niente calcolo
                 SetMessage(t, VpnTransferText.CheckingText);
                 var actual = await Task.Run(() => HashFile(r.PartPath, ct), ct);
                 SetMessage(t, "");
-                if (parts.Sha256.Length == 0 || actual == parts.Sha256)
+                if (actual == parts.Sha256)
                     break;
                 if (parts.Retries >= 1)
                 {
@@ -1062,6 +1141,7 @@ public static class VpnTransferText
     public const long AnnounceBytes = 50L * 1024 * 1024;
 
     public const string CheckingText = "controllo che il file sia arrivato intero…";
+    public const string CompletingText = "il server controlla il file arrivato (per i file grandi qualche minuto)…";
     public const string SignedOutText = "Per continuare fai l'accesso all'account.";
     public const string OtherAccountText = "È partito con un altro account: per continuare accedi di nuovo con quello, o annullalo.";
     public const string ExpiredAgainText = "Il server ha scartato di nuovo l'invio a metà: riprova più tardi con «Riprendi».";
@@ -1125,6 +1205,17 @@ public static class VpnTransferText
 
     public static string ArrivingText(IncomingFile file) =>
         $"Sta arrivando «{file.FileName}» ({VpnFileModel.FormatSize(file.Size)}) da {file.From}. Clic per vedere l'avanzamento.";
+
+    /// <summary>Dopo complete il caricamento non c'è più: il destinatario l'ha già ritirato o rifiutato.</summary>
+    public static string ProbablyReceivedText(string name, string peer) =>
+        $"«{name}» non è più sul server: probabilmente {peer} l'ha già ricevuto.";
+
+    /// <summary>Annulla arrivato tardi: il file è già pronto per il destinatario (409 <c>upload_closed</c>).</summary>
+    public static string TooLateToCancelText(string name, string peer) =>
+        $"«{name}» era già arrivato tutto sul server per {peer}: non si può più annullare, ora può solo rifiutarlo lui.";
+
+    public static string CancelUnsureText(string name, string peer) =>
+        $"Non sono riuscito a dire al server di annullare «{name}»: se l'invio era quasi finito, {peer} potrebbe riceverlo lo stesso.";
 
     public static string CorruptText(string name) => $"File arrivato rovinato: «{name}» non è stato salvato.";
 

@@ -17,6 +17,9 @@
   rovinato» e non lo salva.
 - Se il file che stai mandando cambia sul disco prima della fine, l'invio si annulla e te lo dice. Se il server è pieno,
   lo dice con lo spazio che manca.
+- Se premi «Annulla» quando il file è già tutto sul server, marshmelloVPN te lo dice: ormai può solo rifiutarlo chi lo
+  riceve. Se il file sparisce dal server subito dopo l'ultimo pezzo, ti dice che probabilmente l'altro PC l'ha già
+  ricevuto, invece di rimandarlo.
 - Nel menu dell'icona, «Pezzi in parallelo» sceglie quanti pezzi alla volta (da 1 a 8; consigliato 4).
 
 ## 2.8.1

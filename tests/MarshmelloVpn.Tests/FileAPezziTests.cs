@@ -348,7 +348,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
 
         var t = Assert.Single(m.Snapshot());
         Assert.Equal(VpnTransferState.Stopped, t.State);
-        Assert.Equal("Sul server ci sono 0,0 GB liberi: il file ne occupa 0,0.", t.Message); // il messaggio del server, così com'è
+        Assert.Equal("Sul server ci sono 97,7 KB liberi: il file ne occupa 639,0 KB.", t.Message); // il messaggio del server, così com'è
         Assert.Contains(Notes, n => n.Contains(t.Message, StringComparison.Ordinal) && n.Contains("relazione.bin", StringComparison.Ordinal));
         Assert.Empty(_server.Files);
         Assert.Contains(_server.Requests, r => r.Status == 507);
@@ -392,6 +392,129 @@ public sealed class FileAPezziTests : IAsyncLifetime
         Assert.Empty(StateFiles());
         Assert.Empty(Notes);
         await ReleaseAfterAbortAsync();
+    }
+
+    // ── regole del server vero (VpnFiles.cs di rdpm-sync 1.4.0) ──
+
+    [Fact]
+    public async Task Complete_LaRispostaSiPerde_SiRichiama_ERisponde201()
+    {
+        var path = Source(out var data);
+        _server.AbortCompleteTimes = 1;
+        var m = Manager(Sender);
+        await Wait(m, m.Send(Receiver, Receiver, path));
+
+        Assert.Equal(data, Ready("relazione.bin").Data);
+        Assert.Equal(2, _server.Requests.Count(r => r.Path.EndsWith("/complete", StringComparison.Ordinal)));
+        Assert.Contains(_server.Requests, r => r.Path.EndsWith("/complete", StringComparison.Ordinal) && r.Status == 201);
+        Assert.Single(_server.Requests, r => r.Method == "POST" && r.Path == "/v1/vpn/files/uploads");
+        Assert.Contains(VpnFileModel.SentText(Receiver, "relazione.bin"), Notes);
+    }
+
+    [Fact]
+    public async Task DopoComplete_404_IlDestinatarioLHaGiaRitirato_NonSiRicominciaDaCapo()
+    {
+        var path = Source(out _);
+        _server.AbortCompleteTimes = 1;
+        _server.TakeWhenCompleteAborted = true;
+        var m = Manager(Sender);
+        await Wait(m, m.Send(Receiver, "PC di casa", path));
+
+        Assert.Contains(VpnTransferText.ProbablyReceivedText("relazione.bin", "PC di casa"), Notes);
+        Assert.DoesNotContain(Notes, n => n.Contains("ricomincio", StringComparison.Ordinal));
+        Assert.Single(_server.Requests, r => r.Method == "POST" && r.Path == "/v1/vpn/files/uploads");
+        Assert.Empty(m.Snapshot());
+        Assert.Empty(StateFiles());
+    }
+
+    [Fact]
+    public async Task PezzoDopoComplete_409UploadClosed_NienteAltriPezzi_SiChiamaComplete()
+    {
+        var path = Source(out var data);
+        var m = Manager(Sender);
+        _server.HoldPutsAfter(0);
+        var id = m.Send(Receiver, Receiver, path);
+        await _server.WaitHeldAsync(4);
+        _server.MarkReady(data); // per esempio un complete di prima riuscito sul server
+        _server.Release();
+        await Wait(m, id);
+
+        Assert.Contains(_server.Requests, r => r.Method == "PUT" && r.Status == 409);
+        Assert.InRange(_server.Requests.Count(r => r.Method == "PUT"), 4, 4); // dopo upload_closed non parte nessun pezzo
+        Assert.Contains(_server.Requests, r => r.Path.EndsWith("/complete", StringComparison.Ordinal) && r.Status == 201);
+        Assert.Equal(data, Ready("relazione.bin").Data);
+        Assert.Contains(VpnFileModel.SentText(Receiver, "relazione.bin"), Notes);
+    }
+
+    [Fact]
+    public async Task AnnullaTroppoTardi_409UploadClosed_SiDiceCheNonSiPuoPiu()
+    {
+        var path = Source(out var data);
+        var m = Manager(Sender);
+        _server.HoldPutsAfter(0);
+        var id = m.Send(Receiver, "PC di casa", path);
+        await _server.WaitHeldAsync(1);
+        _server.MarkReady(data);
+
+        await m.CancelAsync(id).WaitAsync(Limit);
+
+        Assert.Contains(_server.Requests, r => r.Method == "DELETE" && r.Status == 409);
+        Assert.Contains(VpnTransferText.TooLateToCancelText("relazione.bin", "PC di casa"), Notes);
+        Assert.Equal(data, Ready("relazione.bin").Data); // il file resta per il destinatario
+        Assert.Empty(m.Snapshot());
+        await ReleaseAfterAbortAsync();
+    }
+
+    [Fact]
+    public async Task CompleteEAnnullaLenti_NonScadonoComeLeAltreChiamate()
+    {
+        Assert.True(VpnFileTransferClient.CloseTimeout >= TimeSpan.FromMinutes(30));
+        _server.CloseDelay = TimeSpan.FromSeconds(1);
+        using var client = new VpnFileTransferClient(_server.Url, Sender, timeout: TimeSpan.FromMilliseconds(300));
+        var up = await client.CreateUploadAsync(_token, Receiver, "vuoto.bin", 0);
+        await client.CompleteUploadAsync(_token, up.Id); // un secondo: più del tempo delle chiamate brevi
+        await client.CompleteUploadAsync(_token, up.Id); // ripetuto: di nuovo 201
+        var ex = await Assert.ThrowsAsync<SyncServerException>(() => client.DeleteUploadAsync(_token, up.Id));
+        Assert.Equal((HttpStatusCode.Conflict, "upload_closed"), (ex.Status, ex.Code));
+        Assert.True((await client.GetUploadAsync(_token, up.Id)).Ready);
+    }
+
+    [Fact]
+    public async Task Creazione_404ConIlSuoCodice_NonELaRottaVecchia_SiFermaColMessaggio()
+    {
+        _server.CreateError = (HttpStatusCode.NotFound, "recipient_not_found", "Il PC destinatario non è nel tuo account.");
+        var m = Manager(Sender);
+        var id = m.Send(Receiver, Receiver, Source(out _));
+        await Wait(m, id);
+        var t = Assert.Single(m.Snapshot());
+        Assert.Equal((VpnTransferState.Stopped, "Il PC destinatario non è nel tuo account."), (t.State, t.Message));
+        Assert.DoesNotContain(_server.Requests, r => r.Path == "/v1/vpn/files");
+    }
+
+    [Fact]
+    public async Task TroppiFileInAttesa_429_NonSiRiprovaAllInfinito()
+    {
+        _server.CreateError = (HttpStatusCode.TooManyRequests, "too_many_files", "Ci sono già troppi file in attesa di essere ritirati.");
+        var m = Manager(Sender);
+        var id = m.Send(Receiver, Receiver, Source(out _));
+        await Wait(m, id);
+        Assert.Equal(VpnTransferState.Stopped, Assert.Single(m.Snapshot()).State);
+        Assert.Empty(Waits);
+    }
+
+    [Fact]
+    public async Task SenzaXFileSha256_NienteControlloDellImpronta()
+    {
+        var data = Data(3 * Part);
+        var f = _server.AddReadyFile(Account, Sender, Receiver, "vecchio.bin", data, withSha: false);
+        _server.CorruptContentTimes = 1; // non si vede: senza impronta non si confronta (e non si dice «rovinato»)
+        var m = Manager(Receiver);
+        await Wait(m, m.Receive(new IncomingFile(f.Id, Sender, "vecchio.bin", data.Length, DateTimeOffset.UnixEpoch), Inbox));
+
+        Assert.True(File.Exists(Path.Combine(Inbox, "vecchio.bin")));
+        Assert.Equal(3, _server.ContentRanges.Count); // nessun secondo giro
+        Assert.DoesNotContain(Notes, n => n.Contains("rovinato", StringComparison.Ordinal));
+        Assert.Contains(_server.Requests, r => r.Path == $"/v1/vpn/files/{f.Id}/done" && r.Status == 204);
     }
 
     [Fact]

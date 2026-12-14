@@ -95,20 +95,32 @@ di quel repository. marshmelloVPN usa solo questa parte:
   `201 {"id","partSize","parts"}`, poi i pezzi con `PUT /v1/vpn/files/uploads/{id}/parts/{n}` (corpo: i byte del pezzo;
   intestazione `X-Part-Sha256`: SHA-256 del pezzo in esadecimale minuscolo; risposta `204`), 4 alla volta (da 1 a 8:
   «Pezzi in parallelo» nel menu dell'icona, `PezziInParallelo` in `impostazioni.json`). Pausa: niente pezzi nuovi, quelli in
-  viaggio si interrompono. Ripresa: `GET /v1/vpn/files/uploads/{id}` → `{"id","to","name","size","partSize","received"}`
-  e si mandano solo i pezzi mancanti. Fine: `POST /v1/vpn/files/uploads/{id}/complete` (`409 parts_missing`: si rimandano
-  quelli che mancano, al più tre volte). Annulla: `DELETE /v1/vpn/files/uploads/{id}`. Ricezione:
+  viaggio si interrompono. Ripresa: `GET /v1/vpn/files/uploads/{id}` →
+  `{"id","to","name","size","partSize","parts","state","createdUtc","received"}` e si mandano solo i pezzi mancanti (con
+  `state` `ready` sono tutti: si chiama solo `complete`). Fine: `POST /v1/vpn/files/uploads/{id}/complete`, che sul server
+  calcola l'impronta di tutto il file: tempo massimo 30 minuti, e se la connessione cade si richiama (un `complete`
+  ripetuto aspetta il primo e risponde `201`). Solo `409 parts_missing` fa rimandare i pezzi che mancano (al più tre
+  volte); `409 upload_closed` su un pezzo vuol dire che il caricamento è già completo: niente altri pezzi, si chiama
+  `complete`. Prima di `complete` lo stato salvato segna `Completing`: da lì un `404 upload_not_found` vuol dire che il
+  destinatario l'ha già ritirato o rifiutato, e invece di ricominciare si dice «probabilmente l'ha già ricevuto». Annulla:
+  `DELETE /v1/vpn/files/uploads/{id}`, anche lui con 30 minuti (aspetta un `complete` in corso); `409 upload_closed` = il
+  file è già pronto e lo può rifiutare solo il destinatario (si dice); se la richiesta non arriva, si dice che il file
+  potrebbe arrivare lo stesso. Ricezione:
   `GET /v1/vpn/files/{id}/content` con `Range: bytes=a-b` (risposta `206` con `Content-Range`; intestazioni `X-File-Name`
   e `X-File-Sha256`), 4 parti da 8 MB alla volta, scritte al loro posto in `<nome>.part` nella cartella dei ricevuti. Alla
   fine lo SHA-256 del file si confronta con `X-File-Sha256`: uguale, il file prende il suo nome (regole di sempre per i
   doppioni) e si chiama `POST /v1/vpn/files/{id}/done`; diverso, si riscarica tutto una volta, poi «File arrivato rovinato»
-  senza `done` (il file resta sul server fino alla scadenza). Annulla in ricezione: `POST /v1/vpn/files/{id}/reject`.
-  Errori: rete, `5xx` (non `507`), `408`, `429` e `422 part_corrupt` si riprovano da soli con attese di 1, 2, 4… secondi
-  fino a un minuto, senza fine finché l'utente non mette in pausa o annulla; `507 server_full` ferma il trasferimento con
-  il `message` del server; `404` sul caricamento (scaduto sul server) fa ricominciare da capo una volta sola, dicendolo.
-  Il file da inviare cambiato sul disco (grandezza o data) fa annullare (`DELETE`), dicendolo. Server vecchio: `404` o
-  `405` sulla creazione → la rotta di prima (`POST /v1/vpn/files?to=&name=`, un'unica richiesta, senza pausa né pezzi);
-  `404` o `405` sul primo `/content` → `POST /v1/vpn/files/{id}/accept`. Dal lato del client nessun limite di grandezza e
+  senza `done` (il file resta sul server fino alla scadenza). Senza `X-File-Sha256` (file arrivati sul server prima della
+  1.4.0) l'impronta non si calcola né si confronta. Annulla in ricezione: `POST /v1/vpn/files/{id}/reject`.
+  Errori: rete, `5xx` (non `507`), `408`, `429` (non `too_many_files`) e `422 part_corrupt` si riprovano da soli con attese
+  di 1, 2, 4… secondi fino a un minuto, senza fine finché l'utente non mette in pausa o annulla; `507 server_full`,
+  `429 too_many_files` e gli altri `4xx` (`recipient_not_found`, `part_size`, `invalid_part`, `part_sha_missing`…) fermano
+  il trasferimento con il `message` del server; `404 upload_not_found` prima di `complete` (scaduto sul server) fa
+  ricominciare da capo una volta sola, dicendolo. Il file da inviare cambiato sul disco (grandezza o data) fa annullare
+  (`DELETE`), dicendolo. Server vecchio (una rotta che non conosce risponde `404` senza corpo JSON, o `405`): sulla
+  creazione → la rotta di prima (`POST /v1/vpn/files?to=&name=`, un'unica richiesta, senza pausa né pezzi); sul primo
+  `/content` → `POST /v1/vpn/files/{id}/accept`. Un `404` col suo codice JSON viene da un server nuovo e si dice
+  all'utente, senza ripiego. Dal lato del client nessun limite di grandezza e
   nessun tempo massimo per tutto il file (10 minuti per ogni pezzo, poi si riprova). Un trasferimento resta del suo
   account: con un altro account, o senza accesso, si ferma finché non si torna a quello. I testi («Invia testo») e i
   comandi fra i dispositivi restano sulla rotta di prima. Codice: `src/MarshmelloVpn.Core/VpnFileParts.cs` (chiamate),
