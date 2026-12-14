@@ -496,7 +496,13 @@ public sealed class ViaHttpsSupervisoreTests
         Assert.DoesNotContain("0.0.0.0/1", rig.Adapters[0].Routes); // senza uscita: la connessione del relay non entra nel tunnel
         Assert.Single(rig.Log, l => l.Contains("Uscita da casa sospesa: col collegamento via HTTPS non trovo l'indirizzo del server da tenere fuori dal tunnel"));
         Assert.Equal(VpnExitState.NonDisponibile, rig.Sup.ExitState(rig.Settings));
-        rig.Run(3 * (int)ClientSupervisor.ExitPause.TotalSeconds);
+        for (int i = 0; i < 3; i++)
+        {
+            // le ricerche partono con Task.Run: con la macchina carica (tutta la suite insieme) la precedente può non essere
+            // ancora finita quando il ciclo finto arriva ai 5 minuti dopo; si aspetta (tempo vero) che finisca
+            rig.WaitRouteSearch();
+            rig.Run((int)ClientSupervisor.ExitPause.TotalSeconds);
+        }
         Assert.Single(rig.Hosts);                  // il tunnel che funziona resta acceso: la ricerca si rifà in sottofondo
         Assert.Single(rig.Log, l => l.Contains("Uscita da casa sospesa"));
         Assert.InRange(rig.Resolved.Count, 3, 4);  // all'accensione e poi ogni 5 minuti
