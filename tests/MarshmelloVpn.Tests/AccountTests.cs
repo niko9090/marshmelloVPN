@@ -174,6 +174,44 @@ public sealed class AccountTests : IDisposable
     }
 
     [Fact]
+    public async Task Otto_chiamate_insieme_con_401_fanno_un_solo_accesso()
+    {
+        // come 8 pezzi di un file in parallelo quando la sessione scade: tutti col token vecchio, tutti 401 nello stesso momento
+        const int Parallel = 8;
+        State("utente").Save(OwnPath);
+        int logins = 0;
+        var s = new VpnAccountSession(VpnAccount.Resolve(OwnPath, RdpPath), OwnPath, async (_, _, ct) =>
+        {
+            Interlocked.Increment(ref logins);
+            await Task.Delay(50, ct); // l'accesso vero dura (PBKDF2 e rete): gli altri devono aspettarlo, non rifarlo
+            return "token-nuovo";
+        });
+        // barriera: nessuna chiamata riceve il 401 finché non sono arrivate tutte e 8 col token vecchio
+        int arrived = 0;
+        var allArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tokens = new System.Collections.Concurrent.ConcurrentBag<string>();
+        async Task<string> Part(string token, CancellationToken ct)
+        {
+            tokens.Add(token);
+            if (token == "token-nuovo")
+                return "pezzo caricato";
+            if (Interlocked.Increment(ref arrived) == Parallel)
+                allArrived.TrySetResult();
+            await allArrived.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            throw new SyncServerException(HttpStatusCode.Unauthorized, "unauthorized", "Token scaduto.");
+        }
+
+        var results = await Task.WhenAll(Enumerable.Range(0, Parallel).Select(_ => Task.Run(() => s.CallAsync(Part))))
+            .WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(1, logins);
+        Assert.All(results, r => Assert.Equal("pezzo caricato", r));
+        Assert.Equal(Parallel, tokens.Count(t => t == "token-salvato")); // tutte e 8 hanno davvero ricevuto il 401
+        Assert.Equal(Parallel, tokens.Count(t => t == "token-nuovo")); // e tutte hanno riprovato col token dell'unico accesso
+        Assert.Equal("token-nuovo", PasswordProtector.TryUnprotect(SyncState.Load(OwnPath).ProtectedToken, out var saved) ? saved : null);
+    }
+
+    [Fact]
     public async Task Password_cambiata_ferma_i_riaccessi()
     {
         State("niko", token: null).Save(OwnPath);
