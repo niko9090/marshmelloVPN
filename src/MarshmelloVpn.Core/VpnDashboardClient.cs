@@ -81,6 +81,49 @@ public sealed class VpnDashboardClient : IDisposable
         await SendAsync(req, token, ct);
     }
 
+    /// <summary>
+    /// Codice monouso per aprire la plancia web con l'accesso già fatto (<c>POST v1/web/link</c>, rdpm-sync 1.5.0), senza
+    /// corpo, col token e il nome di questo PC. Risposta: <c>{"path":"/vpn/entra?c=…","expiresInSeconds":60}</c>; il percorso
+    /// è relativo (lo compone <see cref="WebAdmin.Compose"/>). Un server più vecchio risponde 404 o 405.
+    /// </summary>
+    /// <exception cref="SyncServerException">401, 404/405 (server vecchio) o altro errore del server.</exception>
+    /// <exception cref="SyncUnreachableException">Il server non risponde.</exception>
+    public async Task<VpnWebLink> CreateWebLinkAsync(string token, string deviceName, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, "v1/web/link");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        req.Headers.Add("X-Device-Name", deviceName);
+        try
+        {
+            using var r = await _http.SendAsync(req, ct);
+            if (r.StatusCode is HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout)
+                throw new SyncUnreachableException(
+                    $"Il server di sincronizzazione è spento o si sta riavviando (errore {(int)r.StatusCode}).", serverDown: true);
+            var body = await r.Content.ReadAsStringAsync(ct);
+            if (!r.IsSuccessStatusCode)
+                throw Error(r.StatusCode, body);
+            try
+            {
+                var root = JsonDocument.Parse(body).RootElement;
+                var path = root.GetProperty("path").GetString() ?? "";
+                int expires = root.TryGetProperty("expiresInSeconds", out var e) && e.TryGetInt32(out var s) ? s : 60;
+                return new VpnWebLink(path, expires);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+            {
+                throw new SyncServerException(r.StatusCode, "invalid_response", WebAdmin.InvalidAnswerText);
+            }
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new SyncUnreachableException("Il server di sincronizzazione non è raggiungibile.", ex);
+        }
+        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new SyncUnreachableException("Il server di sincronizzazione non risponde.", ex);
+        }
+    }
+
     private static StringContent JsonContent(object value) =>
         new(JsonSerializer.Serialize(value), System.Text.Encoding.UTF8, "application/json");
 

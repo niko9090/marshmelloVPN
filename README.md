@@ -22,7 +22,8 @@ dal PC dell'assistenza si raggiunge in desktop remoto anche quando il PC è fuor
   da RdpManager se c'è); altrimenti la plancia chiede utente e password («Accedi») o crea un account («Registrati…»). Dal
   nome dell'account si **cambia utente** (il PC passa al nuovo account, la VPN resta accesa) e si **cambia password**;
   dopo una password provvisoria data dall'amministratore si sceglie la propria, e se la password è cambiata altrove la
-  plancia chiede di accedere di nuovo;
+  plancia chiede di accedere di nuovo. **«Amministrazione»** apre nel browser la plancia web del server con l'accesso
+  già fatto (server rdpm-sync 1.5.0; con uno più vecchio si apre la pagina di accesso);
 - **nomi al posto dei numeri**: con la VPN collegata ogni PC si raggiunge come `nome.vpn` (il servizio li scrive in una
   sezione sua del file hosts e li toglie a VPN spenta);
 - **uscita da casa** (facoltativa): tutto il traffico verso Internet passa dal server; se il server non lo permette si

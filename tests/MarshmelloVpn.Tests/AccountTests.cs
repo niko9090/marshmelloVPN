@@ -427,6 +427,28 @@ public sealed class AccountTests : IDisposable
     }
 
     [Fact]
+    public void Amministrazione_senza_account_e_disattivata_col_suggerimento()
+    {
+        using var form = NewPlancia(NewBackend());
+
+        Assert.Equal("Amministrazione", form.AdminButton.Text);
+        Assert.True(Wanted(form.AdminButton)); // c'è, ma non si preme
+        Assert.False(form.AdminButton.Enabled);
+        Assert.Equal("Accedi all'account per aprire l'amministrazione", form.AdminHint);
+        Assert.Equal(form.AdminHint, form.AdminButton.AccessibleDescription);
+    }
+
+    [Fact]
+    public void Amministrazione_con_l_account_si_preme()
+    {
+        State("utente").Save(OwnPath);
+        using var form = NewPlancia(NewBackend());
+
+        Assert.True(form.AdminButton.Enabled);
+        Assert.Equal(WebAdmin.ButtonTip, form.AdminHint);
+    }
+
+    [Fact]
     public void Il_menu_dell_account_non_ha_Esci()
     {
         State("mario").Save(OwnPath);

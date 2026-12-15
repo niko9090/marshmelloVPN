@@ -95,6 +95,15 @@ internal sealed class PlanciaForm : Form
     private readonly TextBox _search = new() { PlaceholderText = "Cerca per nome, indirizzo o account", Width = 300, Anchor = AnchorStyles.Left };
     private readonly Label _summary = new() { AutoSize = true, ForeColor = Muted, Anchor = AnchorStyles.Left };
     private readonly Button _refresh = new() { Text = "Aggiorna", AutoSize = true, Anchor = AnchorStyles.Right };
+    // «Amministrazione»: la plancia web del server nel browser, con l'accesso già fatto (server 1.5.0)
+    private readonly Button _admin = new() { Text = WebAdmin.ButtonText, AutoSize = true, Margin = new Padding(0, 0, 8, 0) };
+    private readonly IUrlOpener _urlOpener;
+    private string _adminHint = "";
+    private bool _adminBusy;
+
+    // per le prove
+    internal Button AdminButton => _admin;
+    internal string AdminHint => _adminHint;
 
     private readonly ListView _list = new()
     {
@@ -125,10 +134,12 @@ internal sealed class PlanciaForm : Form
     private readonly ToolStripMenuItem _renameItem = new("Rinomina…") { ShortcutKeyDisplayString = "F2" };
     private readonly ToolStripMenuItem _removeItem = new("Togli dalla rete…");
 
-    public PlanciaForm(IPlanciaHost host, NetworkBackend net)
+    /// <param name="urlOpener">Come si apre il browser (per le prove; di solito con la shell).</param>
+    public PlanciaForm(IPlanciaHost host, NetworkBackend net, IUrlOpener? urlOpener = null)
     {
         _host = host;
         _net = net;
+        _urlOpener = urlOpener ?? new ShellUrlOpener();
         Text = PlanciaText.WindowTitle();
         Icon = MarshmallowIcon.CreateIcon(32, MarshmallowMood.Felice, brand: true);
         Font = new Font("Segoe UI", 10f);
@@ -194,7 +205,27 @@ internal sealed class PlanciaForm : Form
         top.Controls.Add(networkTitle, 0, 0);
         top.Controls.Add(_summary, 1, 0);
         top.Controls.Add(accountRow, 2, 0);
-        top.Controls.Add(_refresh, 3, 0);
+        // i comandi che riguardano tutti i PC: «Amministrazione» e «Aggiorna»
+        var commands = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Right, Margin = Padding.Empty };
+        _refresh.Margin = Padding.Empty;
+        commands.Controls.Add(_admin);
+        commands.Controls.Add(_refresh);
+        // un pulsante disattivato non riceve il mouse e il suo suggerimento non si vedrebbe: lo mostra il riquadro intorno
+        commands.MouseMove += (_, e) =>
+        {
+            bool over = !_admin.Enabled && _admin.Bounds.Contains(e.Location);
+            if (over && _tips.GetToolTip(commands) != _adminHint)
+            {
+                _tips.SetToolTip(commands, _adminHint);
+                _tips.Show(_adminHint, commands, _admin.Left, _admin.Bottom + LogicalToDeviceUnits(4), 4000);
+            }
+            else if (!over && !string.IsNullOrEmpty(_tips.GetToolTip(commands)))
+            {
+                _tips.SetToolTip(commands, "");
+                _tips.Hide(commands);
+            }
+        };
+        top.Controls.Add(commands, 3, 0);
         top.Controls.Add(_search, 0, 1);
         top.SetColumnSpan(_search, 4);
         _search.Margin = new Padding(0, 8, 0, 0);
@@ -319,6 +350,7 @@ internal sealed class PlanciaForm : Form
         };
         _updateNews.LinkClicked += (_, _) => OpenUrl($"{AppInfo.ReleasesUrl}/tag/v{AppInfo.VersionText}");
         _refresh.Click += async (_, _) => await LoadDevicesAsync(userAsked: true);
+        _admin.Click += (_, _) => OpenAdmin();
         _accountButton.FlatAppearance.BorderSize = 0;
         _accountButton.Click += (_, _) => _accountMenu.Show(_accountButton, new Point(0, _accountButton.Height));
         _accountPanel.SignInClicked += async (_, _) => await PanelSignInAsync();
@@ -427,6 +459,12 @@ internal sealed class PlanciaForm : Form
     private void RefreshAccount()
     {
         var account = _net.Account;
+        // «Amministrazione» solo con l'account aperto: senza, disattivato col suggerimento
+        bool canAdmin = account.SignedIn && !_net.IsStopped;
+        _admin.Enabled = canAdmin && !_adminBusy;
+        _adminHint = canAdmin ? WebAdmin.ButtonTip : WebAdmin.SignInHint;
+        _admin.AccessibleDescription = _adminHint;
+        _tips.SetToolTip(_admin, _adminHint);
         var view = PlanciaText.AccountView(account, _net.IsStopped, _net.CanFollowRdpManager);
         _accountButton.Text = view.AccountText;
         _accountButton.Visible = !view.ShowSignIn;
@@ -579,6 +617,37 @@ internal sealed class PlanciaForm : Form
             if (userAsked)
                 EndBusy();
             UpdateActions();
+        }
+    }
+
+    /// <summary>
+    /// «Amministrazione»: codice monouso dal server, poi il browser sulla plancia web con l'accesso già fatto. Server vecchio:
+    /// la pagina di accesso; server irraggiungibile: solo il messaggio. Il codice non compare da nessuna parte.
+    /// </summary>
+    private async void OpenAdmin()
+    {
+        if (_adminBusy)
+            return;
+        _adminBusy = true;
+        _admin.Enabled = false;
+        BeginBusy("Apro l'amministrazione…");
+        try
+        {
+            var result = await WebAdmin.OpenAsync(_net.Account, _net.CreateWebLinkAsync, _urlOpener, ct: _closing.Token);
+            if (!IsDisposed)
+                SetStatus(result.Message);
+        }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _adminBusy = false;
+            if (!IsDisposed)
+            {
+                EndBusy();
+                RefreshAccount();
+            }
         }
     }
 

@@ -1,5 +1,14 @@
 # Novità di marshmelloVPN
 
+## Non pubblicata
+
+**Amministrazione dalla plancia**
+- Nella plancia c'è il pulsante «Amministrazione», accanto ad «Aggiorna»: apre nel browser la plancia web del server
+  con l'accesso già fatto, con lo stesso account di marshmelloVPN. Da lì si modificano i PC, l'IP fisso, la scadenza e
+  le password, come sempre (chi non è amministratore modifica solo i suoi PC). Serve il server rdpm-sync 1.5.0.
+- Con un server più vecchio si apre la pagina di accesso della plancia web, con utente e password. Se il server non
+  risponde lo dice e non apre niente. Senza account il pulsante è spento.
+
 ## 2.9.0
 
 **File a pezzi: grandi quanto vuoi, con pausa e ripresa**

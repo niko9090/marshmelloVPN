@@ -131,6 +131,20 @@ internal sealed class NetworkBackend : IVpnFileSession
             return await http.RequestVpnDeviceAsync(token, name, publicKey, address, c);
         }, ct);
 
+    /// <summary>
+    /// «Amministrazione»: il codice monouso per la plancia web (<c>POST v1/web/link</c>), col token dell'account (rinnovato
+    /// su 401 come nelle altre chiamate) e il nome di questo PC (per il registro del server). Restituisce il percorso.
+    /// </summary>
+    public async Task<string> CreateWebLinkAsync(CancellationToken ct = default)
+    {
+        var device = await DeviceNameAsync(ct);
+        return await CallAsync(async (token, c) =>
+        {
+            using var client = new VpnDashboardClient(Account.ServerUrl, _handler);
+            return (await client.CreateWebLinkAsync(token, device, c)).Path;
+        }, ct);
+    }
+
     /// <summary>Toglie dalla rete un PC del proprio account.</summary>
     public async Task RemoveDeviceAsync(string name, CancellationToken ct = default)
     {

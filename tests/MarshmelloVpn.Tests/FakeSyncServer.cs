@@ -148,6 +148,7 @@ public sealed partial class FakeSyncServer : IAsyncDisposable
         _app.MapPost("/v1/vpn/devices", Devices);
         _app.MapGet("/v1/vpn/overview", Overview);
         MapFiles();
+        MapWeb();
     }
 
     public async Task<FakeSyncServer> StartAsync()
