@@ -24,6 +24,13 @@
 - Con RdpManager aperto sullo stesso PC ogni file lo riceve una sola delle due app, niente copie doppie: un lucchetto
   comune in `%LOCALAPPDATA%\RdpManagerVPN\ricezioni`.
 
+**Collegamento via HTTPS: un rifiuto non tiene più giù la VPN per un'ora**
+- Se il collegamento via HTTPS veniva rifiutato una volta (risposta 404, 400 o 426, per esempio da un proxy o dal
+  server che si riavvia), marshmelloVPN non lo riprovava per un'ora. Al lavoro, dove WireGuard in UDP è bloccato, la
+  VPN restava giù un'ora intera, e «Scollega» / «Collega» non serviva perché la rete non cambia.
+- Adesso, nel modo normale (voce «Collegamento sempre via HTTPS» spenta), il collegamento via HTTPS si riprova dopo
+  2 minuti. Con la voce accesa resta l'ora.
+
 ## 2.9.0
 
 **File a pezzi: grandi quanto vuoi, con pausa e ripresa**

@@ -240,7 +240,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private DateTime? _addressesChangedSinceUtc;
     private DateTime _lastNetworkRestartUtc = DateTime.MinValue;
     private Uri? _relayAddress;         // indirizzo del relay per il profilo acceso (null = niente relay)
-    private bool _relayMissing;         // 404/400/426 all'upgrade: il relay non si prova finché la rete non cambia (o per un'ora)
+    private bool _relayMissing;         // 404/400/426 all'upgrade: il relay non si prova finché la rete non cambia (o per 2 minuti / un'ora)
     private DateTime _relayMissingSinceUtc;
     private NetworkView _networkAtMissing = NetworkView.None; // la rete all'accensione del tentativo che ha avuto la risposta «senza relay»
     private bool _alwaysRelayApplied;   // il tunnel acceso segue «sempre via HTTPS»
@@ -344,11 +344,15 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         return t - _addressesChangedSinceUtc!.Value >= NetworkChangeDelay;
     }
 
-    /// <summary>Perché riprovare il relay dopo una risposta «senza relay» (null = non ancora): è passata un'ora o la rete è cambiata.</summary>
-    private string? RelayRetryReason(DateTime t)
+    /// <summary>
+    /// Perché riprovare il relay dopo una risposta «senza relay» (null = non ancora): è passato il tempo (2 minuti in
+    /// automatico, un'ora con «sempre via HTTPS») o la rete è cambiata. <paramref name="timeUp"/>: è passato il tempo.
+    /// </summary>
+    private string? RelayRetryReason(DateTime t, ClientSettings settings, out bool timeUp)
     {
-        if (t - _relayMissingSinceUtc >= VpnRelay.MissingRetryAfter)
-            return "è passata un'ora";
+        timeUp = t - _relayMissingSinceUtc >= VpnRelay.MissingRetryAfter(settings.SempreViaHttps);
+        if (timeUp)
+            return settings.SempreViaHttps ? "è passata un'ora" : "sono passati 2 minuti";
         // la stessa regola del cambio di rete: una scheda in più o in meno non basta (il relay si riproverebbe a ogni
         // Wi-Fi che va e viene, con una riga nel registro ogni volta)
         var network = ReadNetwork();
@@ -412,12 +416,27 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         }
         if (!settings.UscitaDaCasa)
             _exitWithheld = false; // spunta tolta: rimettendola si riprova davvero
-        if (_relayMissing && RelayRetryReason(t) is { } why)
+        if (_relayMissing && RelayRetryReason(t, settings, out bool timeUp) is { } why)
         {
             // 400/404/426 possono venire da un proxy aziendale, non solo da un server vecchio: su un'altra rete, o più
             // tardi, si riprova
             _relayMissing = false;
             log($"Riprovo anche il collegamento via HTTPS ({why}).");
+            if (timeUp && !settings.SempreViaHttps && !_pathKnown && LastStatus?.LastHandshakeUtc is null && settings.RiconnettiDaSolo)
+            {
+                // in automatico, con WireGuard in UDP che intanto non ha trovato il server (al lavoro è bloccato), si prova
+                // subito il relay: col solo endpoint pubblico rimasto nel giro non ci si arriverebbe fino alla riconnessione.
+                // Un tunnel in UDP che risponde non si tocca: il relay torna nel giro alla prossima accensione
+                _path = VpnPath.Relay;
+                _failedAttempts = 0;
+                _slowAttempt = false;
+                _nextAttemptUtc = DateTime.MinValue;
+                if (runner.IsRunning)
+                {
+                    StopTunnel(t);
+                    return true;
+                }
+            }
         }
         if (ProfileChanged() is { } changed)
         {

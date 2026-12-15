@@ -43,7 +43,10 @@ di quel repository. marshmelloVPN usa solo questa parte:
   connessione utile: almeno un datagramma dal server o 30 s aperta). L'ultimo inizio di handshake (tipo 1) arrivato col
   WebSocket chiuso si manda appena si apre, se ha meno di 5 s (il REKEY_TIMEOUT di WireGuard). Risposta `404`, o `400`/`426` all'upgrade = relay
   assente (server vecchio, o un proxy che non lo lascia passare): non si riprova finché il PC non è su un'altra rete
-  rispetto all'accensione di quel tentativo (stessa regola del cambio di rete, sotto), e comunque per un'ora. Con l'uscita
+  rispetto all'accensione di quel tentativo (stessa regola del cambio di rete, sotto), e comunque per 2 minuti in
+  automatico e per un'ora con «sempre via HTTPS». In automatico, passati i 2 minuti, se l'UDP intanto non ha avuto
+  handshake si passa subito al relay; un tunnel in UDP che risponde resta acceso, e il relay torna nel giro alla
+  prossima accensione. Con l'uscita
   da casa resta fuori dalle rotte
   del tunnel l'IPv4 del server del relay, o del proxy se il ponte ne usa uno (allora il nome del server non si risolve;
   dalla 2.8.0 in UDP e in LAN resta fuori l'IPv4 dell'endpoint: vedi «La riconferma»);

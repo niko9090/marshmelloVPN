@@ -46,8 +46,20 @@ public static class VpnRelay
     public static string MissingOnServerLog(HttpStatusCode status)
         => $"Il server non ha risposto al collegamento via HTTPS (HTTP {(int)status}): se il server non è aggiornato va aggiornato.";
 
-    /// <summary>Dopo una risposta «senza relay» il relay si riprova quando cambiano gli indirizzi IPv4 del PC, e comunque dopo questo tempo.</summary>
-    public static readonly TimeSpan MissingRetryAfter = TimeSpan.FromHours(1);
+    /// <summary>
+    /// Dopo una risposta «senza relay» il relay si riprova quando cambiano gli indirizzi IPv4 del PC, e comunque dopo
+    /// questo tempo: 2 minuti in automatico, un'ora con «sempre via HTTPS».
+    /// In automatico l'ora era troppo: al lavoro, con WireGuard in UDP bloccato, il relay è l'unica strada, e un rifiuto
+    /// di passaggio (un proxy, il server che si riavvia) teneva giù la VPN per un'ora intera. «Scollega» e «Collega» non
+    /// la sbloccavano, perché la rete non cambia.
+    /// </summary>
+    public static TimeSpan MissingRetryAfter(bool alwaysViaHttps) => alwaysViaHttps ? MissingRetryAfterAlways : MissingRetryAfterAuto;
+
+    /// <summary>In automatico: 2 minuti.</summary>
+    public static readonly TimeSpan MissingRetryAfterAuto = TimeSpan.FromMinutes(2);
+
+    /// <summary>Con «sempre via HTTPS»: un'ora.</summary>
+    public static readonly TimeSpan MissingRetryAfterAlways = TimeSpan.FromHours(1);
 
     /// <summary>
     /// Vero se il datagramma ha l'aspetto di WireGuard: almeno 32 byte (il keepalive, il più corto), tipo 1-4 nel primo byte
