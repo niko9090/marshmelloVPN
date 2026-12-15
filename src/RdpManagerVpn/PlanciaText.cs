@@ -15,6 +15,7 @@ public static class PlanciaText
         "Errore del servizio" => "Il servizio della VPN si è fermato per un errore: premi «Connetti» per riaccenderlo.",
         "Server non raggiungibile" => "Il server della VPN non risponde da un po'" + LastContact(status, nowUtc) + ": controlla la connessione a Internet.",
         "Non collegato: il server non risponde" => "Il tunnel è acceso ma il server non ha mai risposto: controlla la connessione a Internet.",
+        ClientStatusText.ServerNotFound => "Il nome del server non si risolve (né con la rete né col DNS-over-HTTPS) e non c'è un indirizzo salvato: riprovo ogni 30 secondi e a ogni cambio di rete.",
         "Disconnessione in corso…" => "La VPN si sta spegnendo…",
         _ => "La VPN si sta collegando al server…",
     };

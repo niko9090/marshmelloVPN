@@ -86,7 +86,9 @@ internal static class ClientServiceHost
                 relayBridge: () => new VpnRelayBridge(Log), // collegamento di riserva via HTTPS per le reti che bloccano WireGuard
                 serverLanEndpoint: () => VpnServerLan.Read(ClientPaths.ServerLan(_programData)), // il server ha cambiato macchina: lo si segue
                 tunnelProbe: TunnelTraffic.SendProbe, // dopo l'handshake si controlla che dal tunnel torni traffico
-                profileChanged: profileFiles.ApplyPending); // indirizzo cambiato sul server: vpn.conf riscritto, tunnel riacceso
+                profileChanged: profileFiles.ApplyPending, // indirizzo cambiato sul server: vpn.conf riscritto, tunnel riacceso
+                // il nome del server: rete, poi DNS-over-HTTPS, poi l'ultimo indirizzo buono salvato
+                serverResolver: new VpnServerResolver(ClientPaths.ServerAddresses(_programData)));
             var hostNames = NewHostNames();
             using var peers = new PeerAgent(Log);
             var guard = new ServiceStepGuard(() => DateTime.UtcNow, Log); // un errore imprevisto in un passo non ferma il servizio

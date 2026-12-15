@@ -11,6 +11,7 @@ public static class ClientStatusText
             return "Servizio non installato";
         return state switch
         {
+            TunnelState.Acceso when details is { ServerNotFound: true } && nowUtc - details.UpdatedUtc < ServerNotFoundFresh => ServerNotFound,
             TunnelState.Acceso => details?.LastHandshakeUtc is { } hs
                 ? (nowUtc - hs < ServicePolicy.HandshakeTimeout ? "Connesso" : "Server non raggiungibile")
                 : details is not null && details.ServerUnreachable(nowUtc, ServicePolicy.NoContactGrace, ServicePolicy.HandshakeTimeout)
@@ -22,6 +23,15 @@ public static class ClientStatusText
             _ => "Non connesso",
         };
     }
+
+    /// <summary>Il nome del server non si risolve in nessun modo: il servizio aspetta e riprova da solo.</summary>
+    public const string ServerNotFound = "Non trovo il server, riprovo…";
+
+    /// <summary>
+    /// Mentre aspetta il server il servizio riscrive <c>stato.txt</c> ogni 2 secondi: un file più vecchio di così è rimasto
+    /// da prima (il servizio è passato ad altro) e non vale più.
+    /// </summary>
+    public static readonly TimeSpan ServerNotFoundFresh = TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// Lo stato mostrato all'utente (menu, suggerimento dell'icona, titolo della plancia): con il collegamento via HTTPS in

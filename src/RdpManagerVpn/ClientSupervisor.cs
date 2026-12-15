@@ -147,6 +147,11 @@ public static class TunnelTraffic
 /// <see cref="ProfileAddressUpdater.ApplyPending"/>) restituisce la riga per il registro, e il tunnel acceso si riaccende
 /// col profilo nuovo nello stesso modo; null se non è cambiato niente.
 /// </param>
+/// <param name="serverResolver">
+/// Trova l'IPv4 del nome del server all'accensione, col tunnel spento (la richiesta esce dalla rete vera): rete, poi
+/// DNS-over-HTTPS, poi l'ultimo indirizzo buono salvato (<see cref="VpnServerResolver"/>; prove: un finto). A WireGuard
+/// si passa l'endpoint con l'IP. Predefinito: <see cref="VpnServerResolver"/> senza indirizzi salvati.
+/// </param>
 public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileResult> loadProfile,
     Func<ClientSettings> loadSettings, Func<DateTime> now, Action<string> log,
     Func<IReadOnlyList<System.Net.IPAddress>>? localAddresses = null,
@@ -156,7 +161,8 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     Func<IReadOnlyList<System.Net.IPAddress>>? localGateways = null,
     Func<string>? serverLanEndpoint = null,
     Action<System.Net.IPAddress>? tunnelProbe = null,
-    Func<string?>? profileChanged = null)
+    Func<string?>? profileChanged = null,
+    IVpnServerResolver? serverResolver = null)
 {
     /// <summary>Tentativi della prova di Internet con l'uscita accesa, prima di spegnerla da sola.</summary>
     public const int ExitProbeAttempts = 3;
@@ -176,6 +182,18 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
 
     /// <summary>All'accensione col relay, la ricerca di proxy e indirizzo del server non ferma il ciclo del servizio più di così.</summary>
     public static readonly TimeSpan RelayLookupTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// La ricerca dell'indirizzo del server (rete, DNS-over-HTTPS, IP salvato) non ferma il ciclo del servizio più di così:
+    /// i tempi massimi delle due ricerche più un margine.
+    /// </summary>
+    public static readonly TimeSpan ServerLookupTimeout = VpnServerResolver.NetworkTimeout + VpnServerResolver.DnsOverHttpsTimeout + TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Il nome del server non si risolve in nessun modo e non c'è un altro modo da provare (niente relay): la VPN non si
+    /// spegne, aspetta e riprova dopo questo tempo (e subito se cambia la rete).
+    /// </summary>
+    public static readonly TimeSpan ServerNotFoundRetry = TimeSpan.FromSeconds(30);
 
     /// <summary>Con l'uscita trattenuta la ricerca si rifà in sottofondo ogni <see cref="ExitPause"/>; oltre questo tempo si abbandona.</summary>
     public static readonly TimeSpan RouteSearchTimeout = TimeSpan.FromSeconds(15);
@@ -209,6 +227,11 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
 
     private readonly Func<CancellationToken, Task<bool>> _internetCheck = internetCheck
         ?? (ct => VpnExit.InternetRespondsAsync(TimeSpan.FromSeconds(4), ct));
+    private readonly IVpnServerResolver _resolver = serverResolver ?? new VpnServerResolver();
+    private bool _waitingForServer;     // il nome del server non si risolve e non c'è altro da provare: si aspetta
+    private string _waitNetworkKey = ""; // la rete quando si è cominciato ad aspettare: se cambia si riprova subito
+    private bool _serverMissingLogged;  // la riga «non trovo il server» è già nel registro (fino al prossimo nome risolto)
+    private readonly Dictionary<string, string> _sourceLogged = new(StringComparer.OrdinalIgnoreCase); // ultima riga «fonte» per nome
     private DateTime _startedUtc;
     private bool _exitApplied;     // il tunnel acceso ha l'uscita da casa
     private bool _exitVerified;    // e la prova di Internet è riuscita
@@ -658,10 +681,19 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private bool Start(ClientSettings settings, DateTime t)
     {
         if (t < _nextAttemptUtc)
-            return true;
+        {
+            if (!_waitingForServer)
+                return true;
+            LastStatus = LastStatus is null ? null : LastStatus with { UpdatedUtc = t };
+            var network = ReadNetwork();
+            if (network.IsEmpty || network.Key == _waitNetworkKey)
+                return true;
+            log("La rete è cambiata: riprovo a cercare il server.");
+        }
         var profile = loadProfile();
         if (!profile.Ok)
         {
+            LeaveServerWait();
             log(profile.ErrorText);
             _nextAttemptUtc = t + ServicePolicy.RetryDelay;
             return settings.RiconnettiDaSolo;
@@ -705,6 +737,32 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
                 _path = _order[0];
                 _pathKnown = false;
             }
+            // Il nome del server diventa un IPv4 qui, col tunnel spento: la richiesta esce dalla rete vera, mai dal tunnel
+            // (nemmeno con l'uscita da casa), e a WireGuard si passa l'endpoint con l'IP. Se il nome non si trova in nessun
+            // modo si prova il relay (o un altro modo che non ha bisogno di quel nome); se non c'è, si aspetta.
+            string? pinned = null, unresolved = null;
+            var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (_path != VpnPath.Relay && ServerHost(cfg, _path.Value) is { } host && tried.Add(host))
+            {
+                if (ResolveServer(host, skipNetwork: false) is { } resolved)
+                {
+                    pinned = PinnedEndpoint(cfg, _path.Value, resolved.Address);
+                    break;
+                }
+                unresolved = host;
+                if (PathWithout(tried, cfg) is not { } other)
+                    return WaitForServer(host, t);
+                if (!_serverMissingLogged)
+                    log($"Non trovo l'indirizzo del server {host} (né dalla rete, né col DNS-over-HTTPS, né salvato): "
+                        + (other == VpnPath.Relay ? "provo il collegamento via HTTPS." : other == VpnPath.Lan ? "provo l'endpoint LAN." : "provo l'endpoint pubblico."));
+                _serverMissingLogged = true;
+                _slowAttempt = ++_failedAttempts >= _order.Count; // un tentativo andato a vuoto, come gli altri
+                if (_slowAttempt)
+                    _failedAttempts = 0;
+                _path = other;
+                _pathKnown = false;
+            }
+            LeaveServerWait();
             bool exit = WantsExit(settings);
             _exitWithheld = false;
             _routeSearch = null; // una ricerca in sottofondo ancora in corso non serve più
@@ -715,7 +773,8 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             {
                 // l'indirizzo appena trovato in sottofondo (uscita trattenuta) si usa così com'è: cercarlo di nuovo col
                 // tempo massimo di 3 s potrebbe fallire ancora (DNS lento)
-                var route = _routeFound is { } found && found.Address == _relayAddress ? found.Route : FindRelayRoute(_relayAddress!);
+                var route = _routeFound is { } found && found.Address == _relayAddress ? found.Route
+                    : FindRelayRoute(_relayAddress!, nameJustFailed: string.Equals(unresolved, _relayAddress!.DnsSafeHost, StringComparison.OrdinalIgnoreCase));
                 _routeFound = null;
                 if (exit && route.OutsideTunnel is null)
                 {
@@ -737,7 +796,10 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             }
             // col relay l'IPv4 del suo server (o del proxy) resta fuori dalle rotte del tunnel: con l'uscita da casa la
             // connessione del relay ci entrerebbe
-            runner.Start(VpnExit.Apply(VpnEndpointChoice.Apply(cfg, _path.Value, relayPort), exit), ClientPaths.AdapterName, outsideTunnel);
+            var applied = VpnEndpointChoice.Apply(cfg, _path.Value, relayPort);
+            if (pinned is not null)
+                applied = applied with { Endpoint = pinned };
+            runner.Start(VpnExit.Apply(applied, exit), ClientPaths.AdapterName, outsideTunnel);
             _startedUtc = t;
             _probeTarget = tunnelProbe is null ? null : TunnelTraffic.ProbeTarget(cfg);
             _trafficChecked = false;
@@ -764,6 +826,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         }
         catch (Exception ex)
         {
+            LeaveServerWait();
             CloseBridge();
             log($"Accensione non riuscita: {ex.Message}");
             if (_path == VpnPath.Relay && _order.Count > 1)
@@ -789,17 +852,129 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     /// possono essere lenti: il ciclo del servizio non deve fermarsi). Se non risponde in tempo, o si rompe, vale
     /// <see cref="VpnRelayRoute.Unknown"/>: il ponte va al nome del server invece di far fallire l'accensione.
     /// </summary>
-    private VpnRelayRoute FindRelayRoute(Uri address)
+    /// <remarks>
+    /// Connessione diretta a un nome: se la rete l'ha risolto l'indirizzo si salva (vale anche per l'UDP); se no si chiede al
+    /// DNS-over-HTTPS e poi all'indirizzo salvato (<paramref name="nameJustFailed"/>: lo stesso nome non si è appena trovato
+    /// in nessun modo, non si riprova). Con un proxy il nome lo risolve lui.
+    /// </remarks>
+    private VpnRelayRoute FindRelayRoute(Uri address, bool nameJustFailed = false)
     {
         var lookup = BeginRouteSearch(address, RelayLookupTimeout);
+        VpnRelayRoute route;
         try
         {
-            return lookup.Wait(RelayLookupTimeout) ? lookup.Result : VpnRelayRoute.Unknown;
+            route = lookup.Wait(RelayLookupTimeout) ? lookup.Result : VpnRelayRoute.Unknown;
         }
         catch (AggregateException)
         {
-            return VpnRelayRoute.Unknown;
+            route = VpnRelayRoute.Unknown;
         }
+        var host = address.DnsSafeHost;
+        if (route.Proxy is not null || System.Net.IPAddress.TryParse(host, out _))
+            return route;
+        if (route.ServerIp is { } ip)
+        {
+            _resolver.Remember(host, ip);
+            LogSource(host, new VpnServerIp(ip, VpnAddressSource.Rete));
+            return route;
+        }
+        if (nameJustFailed)
+            return route;
+        return ResolveServer(host, skipNetwork: true) is { } resolved ? route with { ServerIp = resolved.Address } : route;
+    }
+
+    /// <summary>Il nome del server per il modo <paramref name="path"/> (UDP pubblico o LAN); null se è già un indirizzo IP.</summary>
+    private static string? ServerHost(WireGuardConfig cfg, VpnPath path)
+        => WireGuardConfig.TryParseEndpoint(VpnEndpointChoice.Apply(cfg, path).Endpoint, out var host, out _)
+           && !System.Net.IPAddress.TryParse(host, out _) ? host : null;
+
+    /// <summary>L'endpoint del modo <paramref name="path"/> con l'IPv4 trovato al posto del nome.</summary>
+    private static string PinnedEndpoint(WireGuardConfig cfg, VpnPath path, System.Net.IPAddress address)
+    {
+        WireGuardConfig.TryParseEndpoint(VpnEndpointChoice.Apply(cfg, path).Endpoint, out _, out int port);
+        return $"{address}:{port.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+    }
+
+    /// <summary>
+    /// Il modo da provare quando i nomi in <paramref name="tried"/> non si trovano: il relay se c'è (non ha bisogno che il
+    /// nome si risolva qui: va al nome, a un proxy o all'indirizzo che trova lui), se no il modo dopo nel giro con un altro
+    /// endpoint. Null se non resta niente.
+    /// </summary>
+    private VpnPath? PathWithout(HashSet<string> tried, WireGuardConfig cfg)
+    {
+        if (_order.Contains(VpnPath.Relay))
+            return VpnPath.Relay;
+        int at = Math.Max(0, _order.ToList().IndexOf(_path!.Value));
+        for (int i = 1; i < _order.Count; i++)
+        {
+            var p = _order[(at + i) % _order.Count];
+            if (ServerHost(cfg, p) is not { } host || !tried.Contains(host))
+                return p;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// L'indirizzo del server per <paramref name="host"/> (rete, DNS-over-HTTPS, IP salvato), con il tempo massimo
+    /// <see cref="ServerLookupTimeout"/>; null se non si trova. Una riga nel registro con la fonte quando cambia.
+    /// </summary>
+    private VpnServerIp? ResolveServer(string host, bool skipNetwork)
+    {
+        var cts = new CancellationTokenSource(ServerLookupTimeout);
+        var lookup = Task.Run(() => _resolver.ResolveAsync(host, skipNetwork, cts.Token));
+        _ = lookup.ContinueWith(_ => cts.Dispose(), TaskScheduler.Default);
+        VpnServerIp? found = null;
+        try
+        {
+            if (lookup.Wait(ServerLookupTimeout))
+                found = lookup.Result;
+        }
+        catch (AggregateException)
+        {
+        }
+        if (found is not null)
+        {
+            _serverMissingLogged = false;
+            LogSource(host, found);
+        }
+        return found;
+    }
+
+    /// <summary>La riga del registro con indirizzo e fonte, solo quando cambia (non a ogni tentativo del giro).</summary>
+    private void LogSource(string host, VpnServerIp found)
+    {
+        var line = $"Indirizzo del server {host}: {found.Address} (fonte: {found.SourceText}).";
+        if (_sourceLogged.TryGetValue(host, out var last) && last == line)
+            return;
+        _sourceLogged[host] = line;
+        log(line);
+    }
+
+    /// <summary>
+    /// Il nome del server non si trova in nessun modo e non c'è un altro modo da provare: la VPN non si spegne (nemmeno
+    /// senza «Riconnetti da solo»). Si aspetta <see cref="ServerNotFoundRetry"/>, o un cambio di rete, e si riprova; lo
+    /// stato dice «Non trovo il server, riprovo…».
+    /// </summary>
+    private bool WaitForServer(string host, DateTime t)
+    {
+        if (!_waitingForServer)
+            log($"Non trovo il server {host}: la rete non lo risolve, il DNS-over-HTTPS nemmeno e non c'è un indirizzo salvato. "
+                + "Riprovo ogni 30 secondi e a ogni cambio di rete.");
+        _waitingForServer = true;
+        _serverMissingLogged = true;
+        _waitNetworkKey = ReadNetwork().Key;
+        _nextAttemptUtc = t + ServerNotFoundRetry;
+        LastStatus = new VpnStatus(null, 0, 0, t) { ServerNotFound = true };
+        return true;
+    }
+
+    /// <summary>Non si aspetta più il server (trovato, o c'è un altro problema): lo stato «non trovo il server» si toglie.</summary>
+    private void LeaveServerWait()
+    {
+        if (!_waitingForServer)
+            return;
+        _waitingForServer = false;
+        LastStatus = null;
     }
 
     /// <summary>

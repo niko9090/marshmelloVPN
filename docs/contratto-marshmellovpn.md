@@ -63,6 +63,19 @@ di quel repository. marshmelloVPN usa solo questa parte:
   torna al relay; la prossima riprova solo dopo un cambio di rete o un riavvio del servizio). Un giro completo dei modi
   senza handshake: il tentativo dopo dura 2 minuti in più. Codice: `src/MarshmelloVpn.Core/VpnRelay.cs`,
   `VpnRelayBridge.cs`, `VpnRelayRoute.cs` e `src/RdpManagerVpn/ClientSupervisor.cs`.
+- **Il nome del server** (dopo la 2.10.0; regola uguale ad Android): il servizio lo risolve all'accensione, col tunnel
+  spento, quindi sulla rete vera e mai nel tunnel (nemmeno con l'uscita da casa), e a WireGuard passa l'endpoint con
+  l'IPv4. Ordine: il DNS della rete (al più 3 s); se non risolve, il DNS-over-HTTPS, `https://1.1.1.1/dns-query?name=…&type=A`
+  (`accept: application/dns-json`) e `https://8.8.8.8/resolve?name=…&type=A` insieme, al più 3 s, solo record A,
+  certificato controllato come sempre e proxy di sistema; se no l'ultimo IPv4 buono salvato per quel nome
+  (`indirizzi-server.json`, sezione 3: si aggiorna a ogni risoluzione riuscita, anche quella del relay). `0.0.0.0`,
+  `127.x` e `255.255.255.255` valgono come nome non risolto. Una riga nel registro con la fonte («rete»,
+  «DNS-over-HTTPS» o «IP salvato») quando indirizzo o fonte cambiano. Se non c'è niente: col relay si passa subito al
+  relay (che va al proxy, se c'è, o al nome); senza, la VPN non si spegne (nemmeno senza «Riconnetti da
+  solo»): `stato.txt` dice `servernontrovato=1`, l'icona «Non trovo il server, riprovo…», e si riprova ogni 30 s e
+  subito a ogni cambio di rete. Per il relay vale lo stesso: se la rete non risolve il suo nome (connessione diretta,
+  senza proxy) il ponte va all'IP del DNS-over-HTTPS o a quello salvato. Codice: `src/MarshmelloVpn.Core/VpnServerResolver.cs`
+  e `src/RdpManagerVpn/ClientSupervisor.cs`.
 - **La riconferma** (dalla 2.8.0, per rdpm-sync 1.4.0, che toglie dalla rete i PC inattivi): l'icona richiede al server
   il profilo di questo PC con `POST /v1/vpn/devices` `{"name","publicKey","address"}` un minuto dopo il suo avvio e dopo
   ogni accensione della VPN, poi ogni 15 minuti (se non si può ancora, per esempio perché l'elenco dei PC non è ancora
@@ -204,6 +217,7 @@ Questi nomi non cambiano dalla 1.x (quando il client stava nel repository RdpMan
 | Indirizzo del server nella sua rete | `%ProgramData%\RdpManagerVPN\endpoint-lan.txt`: una riga `IP:porta` (IPv4), quella che il server pubblica adesso in `lanEndpoint`. Lo scrive l'icona quando legge l'elenco dei PC (solo se cambia; lo toglie se il server non lo pubblica più) e lo legge il servizio: vale al posto del `LanEndpoint` di `vpn.conf`, che non si riscrive. Se cambia mentre il tunnel è acceso e il PC è nella rete del server, il servizio riaccende il tunnel con l'indirizzo nuovo. Assente, illeggibile o non valido: vale `vpn.conf`. Un valore sbagliato non è un rischio: WireGuard riconosce il server dalla chiave, e se lì non risponde nessuno dopo 20 secondi si passa all'endpoint pubblico |
 | Parte pubblica del profilo | `%ProgramData%\RdpManagerVPN\profilo-pubblico.txt` (dalla 2.8.0): due righe `chiave=<chiave pubblica>` e `indirizzo=<Address>` del profilo acceso. Lo scrive il servizio (file temporaneo e poi al suo posto) con permessi propri: SYSTEM e amministratori tutto, gli utenti solo lettura; si riscrive quando cambia e la prima volta dopo l'avvio del servizio. Vale il profilo del tunnel acceso; col tunnel spento, o che non parte, quello di `vpn.conf` (riletto al più ogni 30 s). L'icona lo usa per la riconferma solo se proprietario e permessi di scrittura sono soltanto di SYSTEM e amministratori (la cartella lascia modificare gli utenti): altrimenti non riconferma |
 | Indirizzo nuovo dalla riconferma | `%ProgramData%\RdpManagerVPN\indirizzo-nuovo.txt` (dalla 2.8.0): tre righe `chiave=`, `da=` e `a=` (indirizzi con `/32`). Lo scrive l'icona quando il server dà a questo PC un altro indirizzo; il servizio lo legge e lo toglie al passo dopo, e riscrive la riga `Address` di `vpn.conf` solo se la chiave è quella del profilo, `da` è l'indirizzo che ha adesso e `a` è nella stessa `/24` (ultimo numero 2-254). Altrimenti lo ignora, con una riga nel registro (una sola per richiesta). Non contiene segreti; un valore sbagliato al massimo cambia l'indirizzo di questo PC nella rete della VPN, e la riconferma dopo lo rimette a posto |
+| Indirizzi del server | `%ProgramData%\RdpManagerVPN\indirizzi-server.json` (dopo la 2.10.0): `{"<nome>":"<IPv4>"}`, l'ultimo indirizzo buono di ogni nome del server (minuscolo, senza il punto finale). Lo scrive il servizio (file temporaneo e poi al suo posto) a ogni risoluzione riuscita che cambia l'indirizzo, e lo usa solo quando né la rete né il DNS-over-HTTPS risolvono il nome. Rovinato o assente: come vuoto. Un valore sbagliato non è un rischio: WireGuard riconosce il server dalla chiave |
 | Registro del servizio | `%ProgramData%\RdpManagerVPN\servizio.log`; oltre 5 MB diventa `servizio.log.1` (il vecchio si sovrascrive) e si riparte da un file nuovo |
 | Avvio dell'icona | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`, valore `RdpManagerVPN` = `"...\RdpManagerVpn.exe" --avvio-automatico` |
 | Adattatore di rete | `RdpManagerVPN` (wireguard-nt) |
@@ -222,6 +236,7 @@ Righe `chiave=valore`, una per riga, separate da `\n`:
 | `aggiornato` | quando il servizio ha scritto il file, FILETIME UTC |
 | `avviato` | quando il servizio ha acceso il tunnel, FILETIME UTC (può mancare nei file delle versioni vecchie) |
 | `viahttps` | `1` quando il tunnel passa dal collegamento via HTTPS; manca altrimenti (e nei file delle versioni vecchie) |
+| `servernontrovato` | `1` (dopo la 2.10.0) quando il tunnel è spento perché il nome del server non si risolve in nessun modo e il servizio riprova da solo (con `handshake=0`); manca altrimenti |
 
 Esempio: [`tests/fixtures/esempio-stato.txt`](../tests/fixtures/esempio-stato.txt). Lettura consigliata: collegata se il
 servizio è in esecuzione, `handshake` ≠ 0 e più recente di 5 minuti (WireGuard rinnova l'handshake circa ogni 2 minuti con

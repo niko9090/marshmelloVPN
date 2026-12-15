@@ -21,6 +21,12 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
     public bool ViaHttps { get; init; }
 
     /// <summary>
+    /// Tunnel spento perché il nome del server non si risolve in nessun modo (rete, DNS-over-HTTPS, IP salvato): il
+    /// servizio riprova da solo (falso anche nei file delle versioni vecchie).
+    /// </summary>
+    public bool ServerNotFound { get; init; }
+
+    /// <summary>
     /// Tunnel acceso ma il server non ha mai risposto: nessun handshake da più di <paramref name="grace"/> dall'accensione,
     /// oppure l'ultimo è più vecchio di <paramref name="staleAfter"/>. In questo caso il desktop remoto non può funzionare.
     /// </summary>
@@ -37,6 +43,7 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
         StartedUtc is { } s ? "avviato=" + s.ToFileTimeUtc() : "",
         Exit != VpnExitState.Spenta ? "uscita=" + (int)Exit : "",
         ViaHttps ? "viahttps=1" : "",
+        ServerNotFound ? "servernontrovato=1" : "",
     }.Where(line => line.Length > 0)) + "\n";
 
     /// <summary>Legge il file di stato; null se è incompleto o rovinato.</summary>
@@ -62,6 +69,7 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
             Exit = values.TryGetValue("uscita", out var ex) && ex is >= 0 and <= 9 && Enum.IsDefined((VpnExitState)(int)ex)
                 ? (VpnExitState)(int)ex : VpnExitState.Spenta,
             ViaHttps = values.TryGetValue("viahttps", out var via) && via == 1,
+            ServerNotFound = values.TryGetValue("servernontrovato", out var notFound) && notFound == 1,
         };
     }
 

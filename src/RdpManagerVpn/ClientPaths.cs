@@ -21,6 +21,9 @@ public static class ClientPaths
     /// <summary>L'indirizzo nuovo dato dal server alla riconferma, scritto dall'icona per il servizio (vedi <see cref="MarshmelloVpn.Core.VpnAddressChange"/>).</summary>
     public static string AddressChange(string programData) => Path.Combine(DataDirectory(programData), MarshmelloVpn.Core.VpnAddressChange.FileName);
 
+    /// <summary>Gli ultimi indirizzi buoni del nome del server, scritti dal servizio (vedi <see cref="MarshmelloVpn.Core.VpnServerResolver"/>).</summary>
+    public static string ServerAddresses(string programData) => Path.Combine(DataDirectory(programData), "indirizzi-server.json");
+
     /// <summary>Dove cercare il profilo, in ordine: accanto all'exe, poi in %ProgramData%\RdpManagerVPN.</summary>
     public static IReadOnlyList<string> ProfileCandidates(string exeDirectory, string programData)
         => [Path.Combine(exeDirectory, ProfileFileName), Path.Combine(DataDirectory(programData), ProfileFileName)];

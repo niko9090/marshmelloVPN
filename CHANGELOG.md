@@ -1,5 +1,18 @@
 # Novità di marshmelloVPN
 
+## Non pubblicata
+
+**Un DNS che non risponde non spegne più la VPN**
+- Al lavoro il nome del server a volte non si risolve (il DNS aziendale lo filtra, o non risponde). Prima la VPN
+  restava giù: riprovava ogni 15 secondi sempre allo stesso modo, senza mai passare al collegamento via HTTPS, e senza
+  «Riconnetti da solo» si spegneva del tutto.
+- Adesso il nome si cerca sulla rete vera, mai dentro il tunnel. Se la rete non lo trova si chiede al DNS-over-HTTPS
+  (1.1.1.1 e 8.8.8.8 insieme, al più 3 secondi). Se non risponde neanche quello si usa l'ultimo indirizzo buono, che
+  marshmelloVPN si salva a ogni volta che il nome si trova.
+- Se non c'è proprio niente, con il collegamento via HTTPS disponibile si passa subito a quello. Altrimenti la VPN resta
+  accesa in attesa («Non trovo il server, riprovo…») e riprova ogni 30 secondi e a ogni cambio di rete.
+- Nel registro del servizio c'è una riga con l'indirizzo trovato e da dove viene: «rete», «DNS-over-HTTPS» o «IP salvato».
+
 ## 2.10.0
 
 **Amministrazione dalla plancia**
