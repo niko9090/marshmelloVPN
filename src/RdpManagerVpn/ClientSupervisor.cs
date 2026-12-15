@@ -240,7 +240,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     private DateTime? _addressesChangedSinceUtc;
     private DateTime _lastNetworkRestartUtc = DateTime.MinValue;
     private Uri? _relayAddress;         // indirizzo del relay per il profilo acceso (null = niente relay)
-    private bool _relayMissing;         // 404/400/426 all'upgrade: il relay non si prova finché la rete non cambia (o per 2 minuti / un'ora)
+    private bool _relayMissing;         // 404/400/426 all'upgrade: il relay non si prova finché la rete non cambia (o per 2 minuti, o un'ora)
     private DateTime _relayMissingSinceUtc;
     private NetworkView _networkAtMissing = NetworkView.None; // la rete all'accensione del tentativo che ha avuto la risposta «senza relay»
     private bool _alwaysRelayApplied;   // il tunnel acceso segue «sempre via HTTPS»
@@ -344,15 +344,21 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         return t - _addressesChangedSinceUtc!.Value >= NetworkChangeDelay;
     }
 
+    /// <summary>Il tunnel acceso senza relay ha un handshake: la VPN va anche così (modo conosciuto o server che risponde).</summary>
+    private bool UdpAnswers() => _pathKnown || LastStatus?.LastHandshakeUtc is not null;
+
     /// <summary>
-    /// Perché riprovare il relay dopo una risposta «senza relay» (null = non ancora): è passato il tempo (2 minuti in
-    /// automatico, un'ora con «sempre via HTTPS») o la rete è cambiata. <paramref name="timeUp"/>: è passato il tempo.
+    /// Perché riprovare il relay dopo una risposta «senza relay» (null = non ancora): è passato il tempo (vedi
+    /// <see cref="VpnRelay.MissingRetryAfter"/>) o la rete è cambiata. <paramref name="timeUp"/>: è passato il tempo.
     /// </summary>
     private string? RelayRetryReason(DateTime t, ClientSettings settings, out bool timeUp)
     {
-        timeUp = t - _relayMissingSinceUtc >= VpnRelay.MissingRetryAfter(settings.SempreViaHttps);
+        bool udp = UdpAnswers();
+        timeUp = t - _relayMissingSinceUtc >= VpnRelay.MissingRetryAfter(settings.SempreViaHttps, udp);
         if (timeUp)
-            return settings.SempreViaHttps ? "è passata un'ora" : "sono passati 2 minuti";
+            return settings.SempreViaHttps && udp ? "è passata un'ora"
+                : settings.SempreViaHttps ? "sono passati 2 minuti e WireGuard in UDP non risponde"
+                : "sono passati 2 minuti";
         // la stessa regola del cambio di rete: una scheda in più o in meno non basta (il relay si riproverebbe a ogni
         // Wi-Fi che va e viene, con una riga nel registro ogni volta)
         var network = ReadNetwork();
@@ -422,11 +428,12 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             // tardi, si riprova
             _relayMissing = false;
             log($"Riprovo anche il collegamento via HTTPS ({why}).");
-            if (timeUp && !settings.SempreViaHttps && !_pathKnown && LastStatus?.LastHandshakeUtc is null && settings.RiconnettiDaSolo)
+            if (timeUp && !UdpAnswers() && settings.RiconnettiDaSolo)
             {
-                // in automatico, con WireGuard in UDP che intanto non ha trovato il server (al lavoro è bloccato), si prova
-                // subito il relay: col solo endpoint pubblico rimasto nel giro non ci si arriverebbe fino alla riconnessione.
-                // Un tunnel in UDP che risponde non si tocca: il relay torna nel giro alla prossima accensione
+                // WireGuard in UDP intanto non ha trovato il server (al lavoro è bloccato): la VPN è giù, si prova subito il
+                // relay, anche con «sempre via HTTPS». Col solo endpoint pubblico rimasto nel giro non ci si arriverebbe
+                // fino alla riconnessione. Un tunnel in UDP che risponde non si tocca: il relay torna alla prossima
+                // accensione (con «sempre via HTTPS» la si sceglie di nuovo, e il relay è il primo modo)
                 _path = VpnPath.Relay;
                 _failedAttempts = 0;
                 _slowAttempt = false;

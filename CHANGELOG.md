@@ -28,8 +28,8 @@
 - Se il collegamento via HTTPS veniva rifiutato una volta (risposta 404, 400 o 426, per esempio da un proxy o dal
   server che si riavvia), marshmelloVPN non lo riprovava per un'ora. Al lavoro, dove WireGuard in UDP è bloccato, la
   VPN restava giù un'ora intera, e «Scollega» / «Collega» non serviva perché la rete non cambia.
-- Adesso, nel modo normale (voce «Collegamento sempre via HTTPS» spenta), il collegamento via HTTPS si riprova dopo
-  2 minuti. Con la voce accesa resta l'ora.
+- Adesso si riprova dopo 2 minuti, anche con «Collegamento sempre via HTTPS» acceso. Resta l'ora solo con la voce
+  accesa e WireGuard in UDP che intanto funziona, così non si interrompe un tunnel che va.
 
 ## 2.9.0
 

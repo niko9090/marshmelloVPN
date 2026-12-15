@@ -48,18 +48,21 @@ public static class VpnRelay
 
     /// <summary>
     /// Dopo una risposta «senza relay» il relay si riprova quando cambiano gli indirizzi IPv4 del PC, e comunque dopo
-    /// questo tempo: 2 minuti in automatico, un'ora con «sempre via HTTPS».
-    /// In automatico l'ora era troppo: al lavoro, con WireGuard in UDP bloccato, il relay è l'unica strada, e un rifiuto
-    /// di passaggio (un proxy, il server che si riavvia) teneva giù la VPN per un'ora intera. «Scollega» e «Collega» non
-    /// la sbloccavano, perché la rete non cambia.
+    /// questo tempo: 2 minuti, oppure un'ora con «sempre via HTTPS» se intanto WireGuard in UDP risponde
+    /// (<paramref name="udpAnswers"/>: il tunnel acceso senza relay ha un handshake).
+    /// L'ora per tutti era troppo: al lavoro, con WireGuard in UDP bloccato, il relay è l'unica strada, e un rifiuto di
+    /// passaggio (un proxy, il server che si riavvia) teneva giù la VPN per un'ora intera. «Scollega» e «Collega» non la
+    /// sbloccavano, perché la rete non cambia. Con «sempre via HTTPS» e l'UDP che va resta l'ora: si torna al relay solo
+    /// alla prossima accensione, senza interrompere un tunnel che funziona.
     /// </summary>
-    public static TimeSpan MissingRetryAfter(bool alwaysViaHttps) => alwaysViaHttps ? MissingRetryAfterAlways : MissingRetryAfterAuto;
+    public static TimeSpan MissingRetryAfter(bool alwaysViaHttps, bool udpAnswers)
+        => alwaysViaHttps && udpAnswers ? MissingRetryLong : MissingRetryShort;
 
-    /// <summary>In automatico: 2 minuti.</summary>
-    public static readonly TimeSpan MissingRetryAfterAuto = TimeSpan.FromMinutes(2);
+    /// <summary>2 minuti: in automatico, e con «sempre via HTTPS» quando WireGuard in UDP non risponde.</summary>
+    public static readonly TimeSpan MissingRetryShort = TimeSpan.FromMinutes(2);
 
-    /// <summary>Con «sempre via HTTPS»: un'ora.</summary>
-    public static readonly TimeSpan MissingRetryAfterAlways = TimeSpan.FromHours(1);
+    /// <summary>Un'ora: con «sempre via HTTPS» quando WireGuard in UDP risponde.</summary>
+    public static readonly TimeSpan MissingRetryLong = TimeSpan.FromHours(1);
 
     /// <summary>
     /// Vero se il datagramma ha l'aspetto di WireGuard: almeno 32 byte (il keepalive, il più corto), tipo 1-4 nel primo byte

@@ -232,21 +232,6 @@ public sealed class ViaHttpsSupervisoreTests
         Assert.DoesNotContain(rig.Log, l => l.Contains("Riprovo anche il collegamento via HTTPS"));
     }
 
-    [Fact]
-    public void ServerSenzaRelay_SempreViaHttps_DopoUnOra_SiRiprova()
-    {
-        // con «sempre via HTTPS» resta l'ora
-        var rig = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { SempreViaHttps = true }, RelayMissing = HttpStatusCode.BadRequest };
-        rig.Run(300);
-        rig.RelayMissing = null;                   // per esempio il server è stato aggiornato
-        rig.Run(3000);
-        Assert.Single(rig.Bridges);                // prima dell'ora no
-        rig.Run(900);                              // dopo l'ora il relay torna nel giro (con la pausa di 2 minuti dopo ogni giro a vuoto)
-        Assert.True(rig.Bridges.Count >= 2);
-        Assert.Contains(rig.Log, l => l.Contains("Riprovo anche il collegamento via HTTPS") && l.Contains("un'ora"));
-        Assert.DoesNotContain(rig.Log, l => l.Contains("sono passati 2 minuti"));
-    }
-
     /// <summary>
     /// Il tunnel per <paramref name="seconds"/> secondi al più, finché il relay risponde «senza relay» (400, 404, 426): il
     /// momento del passo che l'ha visto, o null.
@@ -279,13 +264,88 @@ public sealed class ViaHttpsSupervisoreTests
         Assert.Equal(2, rig.Bridges.Count);
         int second = rig.Hosts.LastIndexOf(Bridge);
         Assert.All(rig.Hosts.Skip(2).Take(second - 2), h => Assert.Equal(Public, h)); // nel frattempo solo l'UDP pubblico
-        Assert.InRange(rig.Starts[second] - refused!.Value, VpnRelay.MissingRetryAfterAuto, VpnRelay.MissingRetryAfterAuto + TimeSpan.FromSeconds(6));
+        Assert.InRange(rig.Starts[second] - refused!.Value, VpnRelay.MissingRetryShort, VpnRelay.MissingRetryShort + TimeSpan.FromSeconds(6));
         Assert.Contains(rig.Log, l => l == "Riprovo anche il collegamento via HTTPS (sono passati 2 minuti).");
         Assert.Equal(second + 1, rig.Hosts.Count); // collegato via HTTPS: lì resta
         Assert.False(rig.Bridges[1].Disposed);
         Assert.True(rig.Sup.LastStatus!.ViaHttps);
-        Assert.Equal(TimeSpan.FromMinutes(2), VpnRelay.MissingRetryAfter(alwaysViaHttps: false));
-        Assert.Equal(TimeSpan.FromHours(1), VpnRelay.MissingRetryAfter(alwaysViaHttps: true));
+        Assert.Equal(TimeSpan.FromMinutes(2), VpnRelay.MissingRetryAfter(alwaysViaHttps: false, udpAnswers: false));
+        Assert.Equal(TimeSpan.FromMinutes(2), VpnRelay.MissingRetryAfter(alwaysViaHttps: false, udpAnswers: true));
+        Assert.Equal(TimeSpan.FromMinutes(2), VpnRelay.MissingRetryAfter(alwaysViaHttps: true, udpAnswers: false));
+        Assert.Equal(TimeSpan.FromHours(1), VpnRelay.MissingRetryAfter(alwaysViaHttps: true, udpAnswers: true));
+    }
+
+    [Fact]
+    public void SempreViaHttps_RelayRifiutato_UdpCheRisponde_NessunTentativoPrimaDellOra()
+    {
+        // l'UDP va: resta l'ora, e il tunnel non si interrompe nemmeno dopo (il relay torna alla prossima accensione)
+        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere)
+        {
+            Settings = new ClientSettings { SempreViaHttps = true }, RelayMissing = HttpStatusCode.BadRequest, AnswersOn = h => h == Public,
+        };
+        var refused = RunUntilRefused(rig, HttpStatusCode.BadRequest, 60);
+        Assert.NotNull(refused);
+        rig.RelayMissing = null;                   // il relay passerebbe di nuovo: senza un motivo non si prova
+        rig.Now = rig.Now.AddSeconds(2);
+        rig.Run(3590);                             // fino a pochi secondi prima dell'ora dal rifiuto
+        Assert.True(rig.Now - refused!.Value < VpnRelay.MissingRetryLong);
+        Assert.Equal([Bridge, Public], rig.Hosts);
+        Assert.Single(rig.Bridges);
+        Assert.DoesNotContain(rig.Log, l => l.Contains("Riprovo anche il collegamento via HTTPS"));
+        Assert.NotNull(rig.Sup.LastStatus!.LastHandshakeUtc);
+        Assert.False(rig.Sup.LastStatus.ViaHttps);
+
+        rig.Run(120);                              // passata l'ora
+        Assert.Single(rig.Log, l => l == "Riprovo anche il collegamento via HTTPS (è passata un'ora).");
+        Assert.Equal([Bridge, Public], rig.Hosts); // il tunnel che va resta su
+        Assert.NotNull(rig.Sup.LastStatus!.LastHandshakeUtc);
+    }
+
+    [Fact]
+    public void SempreViaHttps_RelayRifiutato_UdpMuto_RiprovaViaHttpsDopoDueMinuti()
+    {
+        // al lavoro con «sempre via HTTPS»: dopo il rifiuto il client passa all'UDP, che è bloccato. La VPN è giù: come in
+        // automatico si riprova il relay dopo 2 minuti, non dopo un'ora
+        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere) { Settings = new ClientSettings { SempreViaHttps = true }, RelayMissing = HttpStatusCode.BadRequest };
+        var refused = RunUntilRefused(rig, HttpStatusCode.BadRequest, 60);
+        Assert.NotNull(refused);
+        Assert.Equal([Bridge], rig.Hosts);
+        rig.RelayMissing = null;                   // il rifiuto era di passaggio
+        rig.AnswersOn = h => h == Bridge;          // dal relay il server risponde, l'UDP resta bloccato
+        rig.Now = rig.Now.AddSeconds(2);
+        rig.Run(200);
+
+        Assert.Equal(2, rig.Bridges.Count);
+        int second = rig.Hosts.LastIndexOf(Bridge);
+        Assert.All(rig.Hosts.Skip(1).Take(second - 1), h => Assert.Equal(Public, h)); // nel frattempo solo l'UDP pubblico
+        Assert.InRange(rig.Starts[second] - refused!.Value, VpnRelay.MissingRetryShort, VpnRelay.MissingRetryShort + TimeSpan.FromSeconds(6));
+        Assert.Contains(rig.Log, l => l == "Riprovo anche il collegamento via HTTPS (sono passati 2 minuti e WireGuard in UDP non risponde).");
+        Assert.Contains(rig.Log, l => l.Contains("Tunnel acceso (via HTTPS: impostazione «sempre via HTTPS»)"));
+        Assert.Equal(second + 1, rig.Hosts.Count); // collegato via HTTPS: lì resta
+        Assert.False(rig.Bridges[1].Disposed);
+        Assert.True(rig.Sup.LastStatus!.ViaHttps);
+    }
+
+    [Fact]
+    public void SempreViaHttps_RelayRifiutato_UdpCheSmetteDiRispondere_SiTornaAlRelay()
+    {
+        // l'UDP andava (si aspettava l'ora), poi smette: alla riconnessione la VPN è giù e si riprova subito il relay
+        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere)
+        {
+            Settings = new ClientSettings { SempreViaHttps = true }, RelayMissing = HttpStatusCode.NotFound, AnswersOn = h => h == Public,
+        };
+        rig.Run(600);
+        Assert.Equal([Bridge, Public], rig.Hosts);
+        rig.RelayMissing = null;
+        rig.AnswersOn = h => h == Bridge;          // l'UDP smette di rispondere (il PC è arrivato al lavoro, stessa rete)
+        var stopped = rig.Now;
+        rig.Run(600);
+
+        Assert.Equal(2, rig.Bridges.Count);
+        int second = rig.Hosts.LastIndexOf(Bridge);
+        Assert.InRange(rig.Starts[second] - stopped, TimeSpan.Zero, ServicePolicy.HandshakeTimeout + TimeSpan.FromSeconds(10));
+        Assert.True(rig.Sup.LastStatus!.ViaHttps);
+        Assert.Contains(rig.Log, l => l == "Riprovo anche il collegamento via HTTPS (sono passati 2 minuti e WireGuard in UDP non risponde).");
     }
 
     [Fact]
