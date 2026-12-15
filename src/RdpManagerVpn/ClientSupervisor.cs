@@ -184,8 +184,9 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     public static readonly TimeSpan RelayLookupTimeout = TimeSpan.FromSeconds(3);
 
     /// <summary>
-    /// La ricerca dell'indirizzo del server (rete, DNS-over-HTTPS, IP salvato) non ferma il ciclo del servizio più di così:
-    /// i tempi massimi delle due ricerche più un margine.
+    /// Tutta la ricerca all'accensione (i nomi del server, insieme, con rete, DNS-over-HTTPS e IP salvato, e col relay la sua
+    /// rotta) non ferma il ciclo del servizio più di così: i tempi massimi di rete e DNS-over-HTTPS più un margine. Così anche
+    /// la richiesta di arresto del servizio aspetta al più questo.
     /// </summary>
     public static readonly TimeSpan ServerLookupTimeout = VpnServerResolver.NetworkTimeout + VpnServerResolver.DnsOverHttpsTimeout + TimeSpan.FromSeconds(1);
 
@@ -739,17 +740,25 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             }
             // Il nome del server diventa un IPv4 qui, col tunnel spento: la richiesta esce dalla rete vera, mai dal tunnel
             // (nemmeno con l'uscita da casa), e a WireGuard si passa l'endpoint con l'IP. Se il nome non si trova in nessun
-            // modo si prova il relay (o un altro modo che non ha bisogno di quel nome); se non c'è, si aspetta.
-            string? pinned = null, unresolved = null;
+            // modo si prova il relay (o un altro modo che non ha bisogno di quel nome); se non c'è, si aspetta. Tutti i nomi
+            // del giro si cercano insieme, con un solo tempo massimo (ServerLookupTimeout) per tutta l'accensione.
+            var budget = System.Diagnostics.Stopwatch.StartNew();
+            var lookups = new Dictionary<string, Task<VpnServerIp?>>(StringComparer.OrdinalIgnoreCase);
+            if (_path != VpnPath.Relay)
+                foreach (var p in _order)
+                    if (p != VpnPath.Relay && ServerHost(cfg, p) is { } name && !lookups.ContainsKey(name))
+                        lookups[name] = BeginServerLookup(name, skipNetwork: false);
+            string? pinned = null;
             var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             while (_path != VpnPath.Relay && ServerHost(cfg, _path.Value) is { } host && tried.Add(host))
             {
-                if (ResolveServer(host, skipNetwork: false) is { } resolved)
+                if (!lookups.TryGetValue(host, out var lookup))
+                    lookups[host] = lookup = BeginServerLookup(host, skipNetwork: false);
+                if (EndServerLookup(host, lookup, budget) is { } resolved)
                 {
                     pinned = PinnedEndpoint(cfg, _path.Value, resolved.Address);
                     break;
                 }
-                unresolved = host;
                 if (PathWithout(tried, cfg) is not { } other)
                     return WaitForServer(host, t);
                 if (!_serverMissingLogged)
@@ -774,7 +783,7 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
                 // l'indirizzo appena trovato in sottofondo (uscita trattenuta) si usa così com'è: cercarlo di nuovo col
                 // tempo massimo di 3 s potrebbe fallire ancora (DNS lento)
                 var route = _routeFound is { } found && found.Address == _relayAddress ? found.Route
-                    : FindRelayRoute(_relayAddress!, nameJustFailed: string.Equals(unresolved, _relayAddress!.DnsSafeHost, StringComparison.OrdinalIgnoreCase));
+                    : FindRelayRoute(_relayAddress!, lookups, budget);
                 _routeFound = null;
                 if (exit && route.OutsideTunnel is null)
                 {
@@ -853,17 +862,20 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     /// <see cref="VpnRelayRoute.Unknown"/>: il ponte va al nome del server invece di far fallire l'accensione.
     /// </summary>
     /// <remarks>
-    /// Connessione diretta a un nome: se la rete l'ha risolto l'indirizzo si salva (vale anche per l'UDP); se no si chiede al
-    /// DNS-over-HTTPS e poi all'indirizzo salvato (<paramref name="nameJustFailed"/>: lo stesso nome non si è appena trovato
-    /// in nessun modo, non si riprova). Con un proxy il nome lo risolve lui.
+    /// Al più <see cref="RelayLookupTimeout"/>, e non oltre il tempo rimasto di <paramref name="budget"/>. Connessione
+    /// diretta a un nome: se la rete l'ha risolto l'indirizzo si salva (vale anche per l'UDP); se no vale quello che si è già
+    /// trovato per lo stesso nome all'accensione (<paramref name="lookups"/>: rete, DNS-over-HTTPS, IP salvato), o si chiede
+    /// al DNS-over-HTTPS e poi all'indirizzo salvato. Con un proxy il nome lo risolve lui.
     /// </remarks>
-    private VpnRelayRoute FindRelayRoute(Uri address, bool nameJustFailed = false)
+    private VpnRelayRoute FindRelayRoute(Uri address, IReadOnlyDictionary<string, Task<VpnServerIp?>> lookups,
+        System.Diagnostics.Stopwatch budget)
     {
         var lookup = BeginRouteSearch(address, RelayLookupTimeout);
         VpnRelayRoute route;
         try
         {
-            route = lookup.Wait(RelayLookupTimeout) ? lookup.Result : VpnRelayRoute.Unknown;
+            var wait = Remaining(budget) < RelayLookupTimeout ? Remaining(budget) : RelayLookupTimeout;
+            route = lookup.Wait(wait) ? lookup.Result : VpnRelayRoute.Unknown;
         }
         catch (AggregateException)
         {
@@ -878,10 +890,13 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
             LogSource(host, new VpnServerIp(ip, VpnAddressSource.Rete));
             return route;
         }
-        if (nameJustFailed)
-            return route;
-        return ResolveServer(host, skipNetwork: true) is { } resolved ? route with { ServerIp = resolved.Address } : route;
+        var fallback = lookups.TryGetValue(host, out var known) ? known : BeginServerLookup(host, skipNetwork: true);
+        return EndServerLookup(host, fallback, budget) is { } resolved ? route with { ServerIp = resolved.Address } : route;
     }
+
+    /// <summary>Il tempo che resta di <see cref="ServerLookupTimeout"/> dall'inizio dell'accensione (mai negativo).</summary>
+    private static TimeSpan Remaining(System.Diagnostics.Stopwatch budget)
+        => budget.Elapsed < ServerLookupTimeout ? ServerLookupTimeout - budget.Elapsed : TimeSpan.Zero;
 
     /// <summary>Il nome del server per il modo <paramref name="path"/> (UDP pubblico o LAN); null se è già un indirizzo IP.</summary>
     private static string? ServerHost(WireGuardConfig cfg, VpnPath path)
@@ -914,19 +929,25 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
         return null;
     }
 
-    /// <summary>
-    /// L'indirizzo del server per <paramref name="host"/> (rete, DNS-over-HTTPS, IP salvato), con il tempo massimo
-    /// <see cref="ServerLookupTimeout"/>; null se non si trova. Una riga nel registro con la fonte quando cambia.
-    /// </summary>
-    private VpnServerIp? ResolveServer(string host, bool skipNetwork)
+    /// <summary>Avvia in un thread a parte la ricerca dell'indirizzo per <paramref name="host"/> (rete, DNS-over-HTTPS, IP salvato).</summary>
+    private Task<VpnServerIp?> BeginServerLookup(string host, bool skipNetwork)
     {
         var cts = new CancellationTokenSource(ServerLookupTimeout);
         var lookup = Task.Run(() => _resolver.ResolveAsync(host, skipNetwork, cts.Token));
         _ = lookup.ContinueWith(_ => cts.Dispose(), TaskScheduler.Default);
+        return lookup;
+    }
+
+    /// <summary>
+    /// Il risultato di <paramref name="lookup"/>, aspettato al più per il tempo che resta di <paramref name="budget"/>; null
+    /// se il nome non si trova (o non in tempo). Una riga nel registro con la fonte quando cambia.
+    /// </summary>
+    private VpnServerIp? EndServerLookup(string host, Task<VpnServerIp?> lookup, System.Diagnostics.Stopwatch budget)
+    {
         VpnServerIp? found = null;
         try
         {
-            if (lookup.Wait(ServerLookupTimeout))
+            if (lookup.Wait(Remaining(budget)))
                 found = lookup.Result;
         }
         catch (AggregateException)
@@ -985,7 +1006,13 @@ public sealed class ClientSupervisor(VpnTunnelRunner runner, Func<ClientProfileR
     {
         var cts = new CancellationTokenSource(timeout);
         var find = relayRoute ?? ((uri, ct) => VpnRelayRoute.FindAsync(uri, System.Net.Http.HttpClient.DefaultProxy, null, ct));
-        var lookup = Task.Run(() => find(address, cts.Token));
+        // un DNS che filtra il nome con 0.0.0.0 o 127.x non dà l'indirizzo del server: come non trovato (DNS-over-HTTPS e IP
+        // salvato restano da provare, e il ponte non va a 0.0.0.0)
+        var lookup = Task.Run(async () =>
+        {
+            var route = await find(address, cts.Token);
+            return route.ServerIp is { } ip && !VpnServerResolver.Usable(ip) ? route with { ServerIp = null } : route;
+        });
         _ = lookup.ContinueWith(_ => cts.Dispose(), TaskScheduler.Default);
         return lookup;
     }

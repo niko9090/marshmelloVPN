@@ -88,7 +88,7 @@ internal static class ClientServiceHost
                 tunnelProbe: TunnelTraffic.SendProbe, // dopo l'handshake si controlla che dal tunnel torni traffico
                 profileChanged: profileFiles.ApplyPending, // indirizzo cambiato sul server: vpn.conf riscritto, tunnel riacceso
                 // il nome del server: rete, poi DNS-over-HTTPS, poi l'ultimo indirizzo buono salvato
-                serverResolver: new VpnServerResolver(ClientPaths.ServerAddresses(_programData)));
+                serverResolver: ServerResolver(ClientPaths.ServerAddresses(_programData)));
             var hostNames = NewHostNames();
             using var peers = new PeerAgent(Log);
             var guard = new ServiceStepGuard(() => DateTime.UtcNow, Log); // un errore imprevisto in un passo non ferma il servizio
@@ -163,6 +163,15 @@ internal static class ClientServiceHost
         };
         SetServiceStatus(_statusHandle, ref st);
     }
+
+    /// <summary>
+    /// Il risolutore del nome del server del servizio. Gli indirizzi salvati si scrivono con permessi propri (solo SYSTEM e
+    /// amministratori) e si leggono solo se nessun altro li può cambiare: nella cartella dei dati gli utenti possono creare e
+    /// modificare file, e un indirizzo messo da loro porterebbe l'endpoint (e la rotta fuori dal tunnel) dove vogliono.
+    /// </summary>
+    internal static VpnServerResolver ServerResolver(string savedFile) => new(savedFile,
+        read: path => ProtectedFile.ReadTrusted(path, VpnServerResolver.MaxSavedFileBytes),
+        write: (path, text) => ProtectedFile.WriteAtomic(path, text, usersCanRead: false));
 
     /// <summary>Mai un'eccezione: se l'icona o RdpManager stanno leggendo il file si salta un giro (vedi <see cref="StatusFileWriter"/>).</summary>
     private static void WriteStatus(VpnStatus? status)

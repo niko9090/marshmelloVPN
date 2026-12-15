@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using MarshmelloVpn.Core;
 using MarshmelloVpn.Tunnel;
 using RdpManagerVpn;
@@ -166,7 +168,99 @@ public sealed class IndirizzoDelServerTests : IDisposable
     [InlineData("{\"Status\":0,\"Answer\":[{\"type\":1,\"data\":\"0.0.0.0\"}]}")] // filtrato
     [InlineData("{\"Status\":0,\"Answer\":[{\"type\":5,\"data\":\"alias.example.com.\"}]}")] // solo CNAME
     [InlineData("{\"Status\":0}")]
+    [InlineData("{\"Status\":0,\"Answer\":[{\"type\":1,\"data\":\"10.20.30.40\"}]}")] // privato: dal DoH no
+    [InlineData("{\"Status\":0,\"Answer\":[{\"type\":1,\"data\":\"192.168.77.1\"}]}")]
+    [InlineData("{\"Status\":1.5,\"Answer\":[{\"type\":1,\"data\":\"203.0.113.7\"}]}")] // numeri strani: mai un'eccezione
+    [InlineData("{\"Status\":1e20,\"Answer\":[{\"type\":1,\"data\":\"203.0.113.7\"}]}")]
+    [InlineData("{\"Status\":0,\"Answer\":[{\"type\":1e20,\"data\":\"203.0.113.7\"}]}")]
+    [InlineData("{\"Status\":0,\"Answer\":[{\"type\":1.5,\"data\":\"203.0.113.7\"}]}")]
     public void RispostaSenzaRecordAUsabili_Null(string json) => Assert.Null(VpnServerResolver.ParseAnswer(json));
+
+    [Fact]
+    public void Risposta_IlPrimoRecordAPubblico()
+        => Assert.Equal(IPAddress.Parse("203.0.113.7"), VpnServerResolver.ParseAnswer(Answer("10.20.30.40", "203.0.113.7")));
+
+    [Theory]
+    [InlineData("203.0.113.7", true, true)]
+    [InlineData("198.51.100.7", true, true)]
+    [InlineData("100.63.255.255", true, true)]
+    [InlineData("100.128.0.1", true, true)]
+    [InlineData("172.15.255.254", true, true)]
+    [InlineData("172.32.0.1", true, true)]
+    [InlineData("169.253.0.1", true, true)]
+    [InlineData("223.255.255.254", true, true)]
+    [InlineData("10.20.30.40", true, false)]    // privati: dal DNS della rete valgono (DNS interni), ma non si salvano
+    [InlineData("100.64.0.1", true, false)]
+    [InlineData("100.127.255.254", true, false)]
+    [InlineData("169.254.1.1", true, false)]
+    [InlineData("172.16.0.9", true, false)]
+    [InlineData("172.31.255.254", true, false)]
+    [InlineData("192.168.77.1", true, false)]
+    [InlineData("0.0.0.0", false, false)]       // non portano da nessuna parte: come nome non risolto
+    [InlineData("0.1.2.3", false, false)]
+    [InlineData("127.0.0.1", false, false)]
+    [InlineData("127.5.5.5", false, false)]
+    [InlineData("224.0.0.1", false, false)]
+    [InlineData("239.255.255.250", false, false)]
+    [InlineData("240.0.0.1", false, false)]
+    [InlineData("255.255.255.255", false, false)]
+    [InlineData("2001:db8::1", false, false)]
+    public void IndirizziUsabiliEPubblici(string ip, bool usable, bool isPublic)
+    {
+        Assert.Equal(usable, VpnServerResolver.Usable(IPAddress.Parse(ip)));
+        Assert.Equal(isPublic, VpnServerResolver.IsPublic(IPAddress.Parse(ip)));
+    }
+
+    [Fact]
+    public async Task ReteConUnIpPrivato_ValePerQuellaVolta_MaNonSiSalva()
+    {
+        new VpnServerResolver(SavedFile).Remember(Name, ServerIp);
+        var r = new VpnServerResolver(SavedFile, (_, _) => Task.FromResult(new[] { IPAddress.Parse("10.20.30.40") }), DohFails);
+        Assert.Equal(new VpnServerIp(IPAddress.Parse("10.20.30.40"), VpnAddressSource.Rete), await r.ResolveAsync(Name, false, default));
+        Assert.Equal(ServerIp, r.Saved(Name)); // il portale di un albergo non sostituisce l'indirizzo buono
+        r.Remember(Name, IPAddress.Parse("192.168.77.1"));
+        r.Remember(Name, IPAddress.Parse("100.64.0.1"));
+        Assert.Equal(ServerIp, r.Saved(Name));
+    }
+
+    [Fact]
+    public void FileConUnIpPrivato_NonVale()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(SavedFile, "{\"server.example.com\":\"10.20.30.40\",\"altro.example.com\":\"0.0.0.0\"}");
+        Assert.Null(new VpnServerResolver(SavedFile).Saved(Name));
+        Assert.Null(new VpnServerResolver(SavedFile).Saved("altro.example.com"));
+    }
+
+    [Fact]
+    public async Task NumeriStraniNelDoH_SiProvaLoStessoLIpSalvato()
+    {
+        new VpnServerResolver(SavedFile).Remember(Name, ServerIp);
+        var doh = new FakeDoh((_, _) => Task.FromResult(Json("{\"Status\":1e20,\"Answer\":[{\"type\":1e20,\"data\":\"203.0.113.7\"}]}")));
+        var found = await new VpnServerResolver(SavedFile, NetworkFails, doh).ResolveAsync(Name, false, default);
+        Assert.Equal(new VpnServerIp(ServerIp, VpnAddressSource.IpSalvato), found);
+    }
+
+    [Fact]
+    public async Task NomeCheNonStaInUnIndirizzo_NessunaEccezione()
+    {
+        var host = new string('a', 70_000) + ".example.com"; // l'indirizzo della richiesta DoH sarebbe troppo lungo
+        var doh = new FakeDoh((_, _) => Task.FromResult(Json(Answer("203.0.113.7"))));
+        Assert.Null(await new VpnServerResolver(SavedFile, NetworkFails, doh).ResolveAsync(host, false, default));
+        Assert.Empty(doh.Requests);
+    }
+
+    [Fact]
+    public async Task RispostaDoHTroppoGrande_NonSiLegge()
+    {
+        new VpnServerResolver(SavedFile).Remember(Name, ServerIp);
+        var big = Answer("203.0.113.7")[..^2] + "," + string.Join(",", Enumerable.Repeat("{\"type\":5,\"data\":\"x\"}", 5000)) + "]}";
+        Assert.True(big.Length > VpnServerResolver.MaxResponseBytes);
+        Assert.Equal(IPAddress.Parse("203.0.113.7"), VpnServerResolver.ParseAnswer(big)); // valida, ma troppo grande
+        var doh = new FakeDoh((_, _) => Task.FromResult(Json(big)));
+        var found = await new VpnServerResolver(SavedFile, NetworkFails, doh).ResolveAsync(Name, false, default);
+        Assert.Equal(new VpnServerIp(ServerIp, VpnAddressSource.IpSalvato), found);
+    }
 
     [Fact]
     public void Risposta_IlPrimoRecordA_SaltandoICname()
@@ -213,6 +307,37 @@ public sealed class IndirizzoDelServerTests : IDisposable
         using var handler = VpnServerResolver.DefaultHandler();
         Assert.Null(handler.SslOptions.RemoteCertificateValidationCallback);
         Assert.True(handler.UseProxy);
+        Assert.False(handler.AllowAutoRedirect); // la risposta deve venire da 1.1.1.1 o da 8.8.8.8
+    }
+
+    [Fact]
+    public async Task FileSalvatoDalServizio_GliUtentiNonLoPossonoScrivere_EUnFileDiUnUtenteNonVale()
+    {
+        Directory.CreateDirectory(_dir);
+        ClientServiceInstaller.PrepareDataDirectory(_dir); // come %ProgramData%\RdpManagerVPN: gli utenti modificano nella cartella
+
+        ClientServiceHost.ServerResolver(SavedFile).Remember(Name, ServerIp);
+        var security = new FileInfo(SavedFile).GetAccessControl();
+        Assert.True(security.AreAccessRulesProtected); // niente permessi ereditati dalla cartella
+        using var me = WindowsIdentity.GetCurrent();
+        var allowed = new[]
+        {
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), me.User!,
+        };
+        var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToList();
+        Assert.NotEmpty(rules);
+        Assert.All(rules, r => Assert.Contains((SecurityIdentifier)r.IdentityReference, allowed)); // Users nemmeno in lettura
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));
+        Assert.Contains("203.0.113.5", File.ReadAllText(SavedFile));
+
+        // un file creato da un utente (con i permessi della cartella): il servizio non se ne fida
+        var planted = Path.Combine(_dir, "piantato.json");
+        File.WriteAllText(planted, "{\"server.example.com\":\"203.0.113.66\"}");
+        var resolver = ClientServiceHost.ServerResolver(planted);
+        Assert.Null(resolver.Saved(Name));
+        var r = new VpnServerResolver(planted, NetworkFails, DohFails,
+            read: p => ProtectedFile.ReadTrusted(p, VpnServerResolver.MaxSavedFileBytes));
+        Assert.Null(await r.ResolveAsync(Name, false, default));
     }
 
     // ── il servizio ──
@@ -223,7 +348,7 @@ public sealed class IndirizzoDelServerTests : IDisposable
         {
             lock (rig.Lookups)
                 rig.Lookups.Add((host, skipNetwork, rig.Runner.IsRunning, rig.Now));
-            return Task.FromResult(rig.Answer(host, skipNetwork));
+            return rig.NeverAnswers(host) ? new TaskCompletionSource<VpnServerIp?>().Task : Task.FromResult(rig.Answer(host, skipNetwork));
         }
 
         public void Remember(string host, IPAddress address)
@@ -288,14 +413,17 @@ public sealed class IndirizzoDelServerTests : IDisposable
         public IReadOnlyList<IPAddress> Local = [IPAddress.Parse("10.0.5.8")];
         public Func<string, bool, VpnServerIp?> Answer = (_, _) => null;  // il risolutore finto: niente di niente
         public VpnRelayRoute Route = VpnRelayRoute.Unknown;               // la ricerca del relay sulla rete: niente
+        public Func<string, bool> NeverAnswers = _ => false;              // nomi per cui il risolutore non risponde mai
+        public bool RouteNeverAnswers;                                    // la ricerca del relay non risponde mai
         public Func<string, bool> AnswersOn = _ => false;                 // su quale endpoint il server risponde
         public Func<ClientProfileResult> Profile;
         public readonly VpnTunnelRunner Runner;
         public readonly ClientSupervisor Sup;
 
-        public Rig(bool withRelay, string endpoint = Name + ":51820")
+        public Rig(bool withRelay, string endpoint = Name + ":51820", string? lan = null)
         {
-            var conf = VpnClientProfileTests.Conf().Replace("Endpoint = 203.0.113.5:51820", "Endpoint = " + endpoint);
+            var conf = (lan is null ? VpnClientProfileTests.Conf() : VpnClientProfileTests.Conf($"LanEndpoint = {lan}\nAllowedIPs = 10.66.0.0/24\n"))
+                .Replace("Endpoint = 203.0.113.5:51820", "Endpoint = " + endpoint);
             Runner = new VpnTunnelRunner(new Driver(this), h =>
             {
                 Endpoints.Add(h);
@@ -305,7 +433,7 @@ public sealed class IndirizzoDelServerTests : IDisposable
             Sup = new ClientSupervisor(Runner, () => Profile(), () => Settings, () => Now, Log.Add,
                 () => Local, internetCheck: _ => Task.FromResult(true),
                 relayBridge: withRelay ? () => new Bridge(this) : null,
-                relayRoute: (_, _) => Task.FromResult(Route),
+                relayRoute: (_, _) => RouteNeverAnswers ? new TaskCompletionSource<VpnRelayRoute>().Task : Task.FromResult(Route),
                 localGateways: () => [],
                 serverResolver: new FakeResolver(this));
         }
@@ -429,6 +557,54 @@ public sealed class IndirizzoDelServerTests : IDisposable
         Assert.Equal(OtherIp, Assert.Single(rig.Bridges).Ip); // il ponte va all'IP salvato
         Assert.Equal([(Name, true)], rig.Lookups.Select(l => (l.Host, l.SkipNetwork)));
         Assert.Contains("Indirizzo del server server.example.com: 203.0.113.9 (fonte: IP salvato).", rig.Log);
+    }
+
+    [Theory]
+    [InlineData("0.0.0.0")]
+    [InlineData("127.0.0.1")]
+    public void Relay_UnDnsCheFiltra_NonDaLIndirizzo_SiProvanoDoHEIpSalvato(string filtered)
+    {
+        var rig = new Rig(withRelay: true)
+        {
+            Settings = new ClientSettings { SempreViaHttps = true },
+            Route = new VpnRelayRoute(IPAddress.Parse(filtered)),
+            Answer = (h, skip) => h == Name && skip ? Found(OtherIp, VpnAddressSource.IpSalvato) : null,
+        };
+        rig.Run(2);
+        Assert.Equal(OtherIp, Assert.Single(rig.Bridges).Ip); // non a 0.0.0.0: all'IP salvato
+        Assert.Empty(rig.Remembered);
+        Assert.DoesNotContain(rig.Log, l => l.Contains("(fonte: rete)", StringComparison.Ordinal));
+        Assert.Contains("Indirizzo del server server.example.com: 203.0.113.9 (fonte: IP salvato).", rig.Log);
+    }
+
+    [Fact]
+    public async Task TuttoLento_IlCicloSiFermaAlPiuSetteSecondi()
+    {
+        // due nomi (pubblico e LAN) e la ricerca del relay che non rispondono mai: prima si sommavano (7 s per nome, più 3 s
+        // per il relay e 3 per il suo DNS-over-HTTPS) e intanto il servizio non sentiva la richiesta di arresto
+        var twoNames = new Rig(withRelay: false, lan: "lan.example.com:51820") { NeverAnswers = _ => true };
+        var relay = new Rig(withRelay: true) { NeverAnswers = _ => true, RouteNeverAnswers = true };
+        // il nome pubblico non risponde, quello della LAN sì: cercato insieme, è già pronto quando il primo si arrende
+        var lanAnswers = new Rig(withRelay: false, lan: "lan.example.com:51820")
+        {
+            NeverAnswers = h => h == Name,
+            Answer = (h, _) => h == "lan.example.com" ? Found(IPAddress.Parse("203.0.113.20"), VpnAddressSource.Rete) : null,
+        };
+        static TimeSpan OneTick(Rig rig)
+        {
+            var clock = Stopwatch.StartNew();
+            rig.Run(2);
+            return clock.Elapsed;
+        }
+        var times = await Task.WhenAll(Task.Run(() => OneTick(twoNames)), Task.Run(() => OneTick(relay)), Task.Run(() => OneTick(lanAnswers)));
+
+        Assert.Equal(TimeSpan.FromSeconds(7), ClientSupervisor.ServerLookupTimeout);
+        Assert.All(times, e => Assert.InRange(e, TimeSpan.FromSeconds(6.5), TimeSpan.FromSeconds(8.5)));
+        Assert.Equal(["lan.example.com", "server.example.com"], twoNames.Lookups.Select(l => l.Host).Order()); // insieme
+        Assert.True(twoNames.Sup.LastStatus!.ServerNotFound);
+        Assert.Equal(["127.0.0.1"], relay.Endpoints); // il relay, al nome
+        Assert.Null(Assert.Single(relay.Bridges).Ip);
+        Assert.Equal(["203.0.113.20"], lanAnswers.Endpoints);
     }
 
     [Fact]

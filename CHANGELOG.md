@@ -12,6 +12,8 @@
 - Se non c'è proprio niente, con il collegamento via HTTPS disponibile si passa subito a quello. Altrimenti la VPN resta
   accesa in attesa («Non trovo il server, riprovo…») e riprova ogni 30 secondi e a ogni cambio di rete.
 - Nel registro del servizio c'è una riga con l'indirizzo trovato e da dove viene: «rete», «DNS-over-HTTPS» o «IP salvato».
+- L'indirizzo salvato lo possono scrivere solo il servizio e gli amministratori, e si salvano solo indirizzi pubblici: il
+  portale di un albergo non lo sostituisce. La ricerca, anche quando niente risponde, non ferma il servizio più di 7 secondi.
 
 ## 2.10.0
 

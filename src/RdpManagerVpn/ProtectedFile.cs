@@ -16,8 +16,9 @@ internal static class ProtectedFile
     private const int WriteRights = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x40000000 | 0x10000000;
 
     /// <summary>
-    /// Scrive <paramref name="text"/> in un file temporaneo accanto, nato già con i permessi giusti, e poi lo mette al posto
-    /// di <paramref name="path"/> in un colpo solo: un arresto a metà lascia il file di prima, mai mezzo file o nessun file.
+    /// Scrive <paramref name="text"/> in un file temporaneo accanto (nome unico), nato già con i permessi giusti e scritto
+    /// fino al disco, e poi lo mette al posto di <paramref name="path"/> in un colpo solo: un arresto a metà, anche di
+    /// corrente, lascia il file di prima, mai mezzo file o nessun file.
     /// Permessi: SYSTEM, amministratori e chi scrive (nel servizio è SYSTEM) tutto; con <paramref name="usersCanRead"/> gli
     /// utenti leggono. Nessun permesso ereditato dalla cartella.
     /// </summary>
@@ -43,8 +44,10 @@ internal static class ProtectedFile
         {
             using (var stream = new FileInfo(tmp).Create(FileMode.CreateNew, FileSystemRights.WriteData, FileShare.None, 4096,
                        FileOptions.None, security))
-            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
-                writer.Write(text);
+            {
+                stream.Write(new UTF8Encoding(false).GetBytes(text));
+                stream.Flush(flushToDisk: true);
+            }
             File.Move(tmp, path, overwrite: true);
         }
         catch
