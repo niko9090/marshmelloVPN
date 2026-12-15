@@ -83,6 +83,14 @@ public sealed partial class FakeSyncServer
     /// <summary>Risposta di errore di <c>/content</c> finché resta impostata (per esempio 403, che non si riprova).</summary>
     public (HttpStatusCode Status, string Code, string Message)? ContentError { get; set; }
 
+    /// <summary>Se impostato, ogni <c>done</c> aspetta questo compito prima di rispondere (e prima di togliere il file).</summary>
+    public Task? DoneGate { get; set; }
+
+    private int _doneWaiting;
+
+    /// <summary>Quanti <c>done</c> sono arrivati e aspettano <see cref="DoneGate"/>.</summary>
+    public int DoneWaiting => Volatile.Read(ref _doneWaiting);
+
     public IReadOnlyList<StoredFile> Files
     {
         get { lock (_lock) return _files.Values.ToList(); }
@@ -232,8 +240,17 @@ public sealed partial class FakeSyncServer
         _app.MapPost("/v1/vpn/files/uploads/{id}/complete", Complete);
         _app.MapDelete("/v1/vpn/files/uploads/{id}", DeleteUpload);
         _app.MapGet("/v1/vpn/files/{id}/content", Content);
-        _app.MapPost("/v1/vpn/files/{id}/done", (HttpRequest req, string id) => !PartsSupported ? Unknown()
-            : Take(req, id) ? Results.NoContent() : FileNotFound());
+        _app.MapPost("/v1/vpn/files/{id}/done", async Task<IResult> (HttpRequest req, string id) =>
+        {
+            if (!PartsSupported)
+                return Unknown();
+            if (DoneGate is { } gate)
+            {
+                Interlocked.Increment(ref _doneWaiting);
+                await gate;
+            }
+            return Take(req, id) ? Results.NoContent() : FileNotFound();
+        });
     }
 
     /// <summary>Una rotta che un server vecchio non ha: 404 senza corpo JSON.</summary>

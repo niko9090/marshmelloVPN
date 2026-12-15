@@ -13,6 +13,8 @@ namespace RdpManagerVpn;
 /// trasferimento.</item>
 /// <item>Niente finestre né conferme. L'elenco «Trasferimenti» serve solo a guardare, mettere in pausa e annullare: una
 /// ricezione fermata da un errore riparte da sola.</item>
+/// <item>Con RdpManager aperto sullo stesso PC, ogni file lo riceve una sola delle due app: quella che prende per prima
+/// il lucchetto comune (<see cref="VpnReceiveLock"/>). L'altra salta il file senza dire niente.</item>
 /// <item>Riceve solo nella sessione dell'utente: un processo di SYSTEM, cioè il servizio, non scarica niente. Così il file
 /// non finisce mai nel profilo di SYSTEM.</item>
 /// </list>
@@ -44,7 +46,7 @@ internal sealed class FileReceiver
             _canReceive,
             ct => net.ListIncomingAsync(ct),
             FolderNow,
-            (file, folder) => transfers.Receive(file, folder),
+            (file, folder) => transfers.Receive(file, folder) is not null, // null: lo sta ricevendo RdpManager
             notify, text, command,
             file => transfers.IsReceiving(file.Id)); // già nei trasferimenti (anche ripreso dopo un riavvio): non si riscarica
     }

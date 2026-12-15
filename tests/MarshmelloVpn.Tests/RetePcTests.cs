@@ -640,7 +640,7 @@ public sealed class TestiEDesktopRemotoTests
         var shown = new List<string>();
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([File("messaggio.mvpn.txt", 5), File("foto.jpg", 5) with { Id = "id2" }]),
-            () => "ricevuti", (f, _) => received.Add(f.FileName), _ => { },
+            () => "ricevuti", (f, _) => { received.Add(f.FileName); return true; }, _ => { },
             (f, _) => { shown.Add(f.FileName); return Task.CompletedTask; });
         await c.CheckAsync();
         Assert.Equal(["messaggio.mvpn.txt"], shown);

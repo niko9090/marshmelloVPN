@@ -231,8 +231,10 @@ public class VpnFileTransferTests : IDisposable
         public List<IncomingFile> Server = [];
         public Exception? LoadError;
         public string Folder = "/ricevuti";
-        public List<string> Received = [], Notices = [];
+        public List<string> Received = [], Notices = [], Skipped = [];
         public Exception? ReceiveError;
+        /// <summary>File che sta ricevendo l'altra app (il lucchetto è suo).</summary>
+        public HashSet<string> OtherApp = [];
 
         public IncomingFilesCoordinator Build() => new(
             () => SignedIn,
@@ -242,7 +244,13 @@ public class VpnFileTransferTests : IDisposable
             {
                 if (ReceiveError is not null)
                     throw ReceiveError;
+                if (OtherApp.Contains(f.Id))
+                {
+                    Skipped.Add(f.Id);
+                    return false;
+                }
                 Received.Add(f.Id + "@" + folder);
+                return true;
             },
             Notices.Add);
     }
@@ -316,13 +324,32 @@ public class VpnFileTransferTests : IDisposable
     }
 
     [Fact]
+    public async Task Coordinatore_file_che_riceve_l_altra_app_si_salta_in_silenzio_e_si_riprova()
+    {
+        var rig = new Rig { Server = [File1], OtherApp = ["a1b2"] };
+        var c = rig.Build();
+
+        await c.CheckAsync();
+        await c.CheckAsync();
+        Assert.Equal(["a1b2", "a1b2"], rig.Skipped); // riprovato a ogni giro
+        Assert.Empty(rig.Received);
+        Assert.Empty(rig.Notices);
+
+        rig.OtherApp.Clear(); // l'altra app l'ha lasciato (chiusa, bloccata o in pausa)
+        await c.CheckAsync();
+        await c.CheckAsync();
+        Assert.Equal(["a1b2@/ricevuti"], rig.Received);
+        Assert.Empty(rig.Notices);
+    }
+
+    [Fact]
     public async Task Coordinatore_non_si_sovrappone_mentre_il_giro_di_prima_aspetta()
     {
         var gate = new TaskCompletionSource();
         int loads = 0, texts = 0;
         var c = new IncomingFilesCoordinator(() => true,
             _ => { loads++; return Task.FromResult<IReadOnlyList<IncomingFile>>([File1 with { FileName = "x.mvpn.txt" }, File1 with { Id = "c3" }]); },
-            () => "/ricevuti", (_, _) => { }, _ => { },
+            () => "/ricevuti", (_, _) => true, _ => { },
             text: (_, _) => { texts++; return gate.Task; });
 
         var first = c.CheckAsync();

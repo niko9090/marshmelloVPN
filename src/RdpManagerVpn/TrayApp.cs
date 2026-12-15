@@ -82,11 +82,12 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         // file a pezzi (2.9.0): invii e ricezioni con pausa, ripresa e annulla; quelli lasciati a metà ripartono da soli
         // (o restano in pausa, se l'utente l'aveva messa) con Restore, più sotto. Lo stato è nella cartella dei dati di
         // questo utente; i pezzi in parallelo si leggono dalle impostazioni a ogni avvio o ripresa.
-        _transfers = new VpnTransferManager(_net, Path.Combine(AppPaths.DataFolder, "trasferimenti"),
+        _transfers = new VpnTransferManager(_net, Path.Combine(AppPaths.DataFolder, "trasferimenti"), VpnReceiveLock.DefaultFolder,
             () => _settings?.PezziInParallelo ?? VpnTransferManager.DefaultParallel, OnTransferMessage); // _settings arriva più sotto
         // file in arrivo: si scaricano da soli, senza domande, nella cartella delle impostazioni o in «Download»; anche
-        // quando RdpManager è aperto (fino alla 2.9.0 li lasciava a lui, che chiede Accetta / Rifiuta). L'unico fumetto è
-        // quello di fine del trasferimento (OnTransferMessage), che con un clic apre la cartella col file selezionato.
+        // quando RdpManager è aperto (fino alla 2.9.0 li lasciava a lui, che chiedeva Accetta / Rifiuta): ogni file lo
+        // riceve chi prende per primo il lucchetto comune (VpnReceiveLock). L'unico fumetto è quello di fine del
+        // trasferimento (OnTransferMessage), che con un clic apre la cartella col file selezionato.
         _receiver = new FileReceiver(_net, _transfers, ClientPaths.Settings(programData),
             text => ShowBalloon(text, null, ToolTipIcon.Warning),
             async (file, ct) =>

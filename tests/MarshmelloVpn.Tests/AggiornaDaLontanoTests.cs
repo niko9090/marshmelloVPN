@@ -88,7 +88,7 @@ public class AggiornaDaLontanoTests
         int commands = 0, receives = 0, texts = 0;
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([Cmd()]),
-            () => "ricevuti", (_, _) => receives++, _ => { },
+            () => "ricevuti", (_, _) => { receives++; return true; }, _ => { },
             (_, _) => { texts++; return Task.CompletedTask; },
             (_, _) => { commands++; return Task.CompletedTask; });
         await c.CheckAsync();
@@ -102,7 +102,7 @@ public class AggiornaDaLontanoTests
         int commands = 0;
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([Cmd()]),
-            () => "ricevuti", (_, _) => { }, _ => { },
+            () => "ricevuti", (_, _) => true, _ => { },
             command: (_, _) => { commands++; return commands == 1 ? throw new SyncUnreachableException("giù") : Task.CompletedTask; });
         await c.CheckAsync();
         await c.CheckAsync();
@@ -116,7 +116,7 @@ public class AggiornaDaLontanoTests
         int receives = 0;
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([Cmd()]),
-            () => "ricevuti", (_, _) => receives++, _ => { });
+            () => "ricevuti", (_, _) => { receives++; return true; }, _ => { });
         await c.CheckAsync();
         Assert.Equal(1, receives);
     }

@@ -27,6 +27,8 @@ public sealed class FileAPezziTests : IAsyncLifetime
     public readonly List<TimeSpan> Waits = [];
 
     private string StateFolder => Path.Combine(_dir, "stato");
+
+    private string LockFolder => Path.Combine(_dir, "ricezioni");
     private string Inbox => Path.Combine(_dir, "arrivo");
 
     public async Task InitializeAsync()
@@ -58,7 +60,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
 
     private VpnTransferManager Manager(string device, int parallel = 4, string account = "utente@server-di-prova")
     {
-        var m = new VpnTransferManager(new Session(_server.Url, _token, device) { AccountKey = account }, StateFolder, () => parallel,
+        var m = new VpnTransferManager(new Session(_server.Url, _token, device) { AccountKey = account }, StateFolder, LockFolder, () => parallel,
             (text, open) => { lock (Notes) { Notes.Add(text); Opens.Add(open); } },
             delay: (wait, _) => { lock (Waits) Waits.Add(wait); return Task.CompletedTask; },
             downloadPartSize: Part);
@@ -84,6 +86,10 @@ public sealed class FileAPezziTests : IAsyncLifetime
     }
 
     private static async Task Wait(VpnTransferManager m, string id) => await m.WaitAsync(id).WaitAsync(Limit);
+
+    /// <summary>Una ricezione che parte: qui nessun'altra app tiene il lucchetto, quindi c'è sempre l'id.</summary>
+    private static string Receive(VpnTransferManager m, IncomingFile file, string folder) =>
+        m.Receive(file, folder) ?? throw new Xunit.Sdk.XunitException("Lucchetto della ricezione occupato.");
 
     private IReadOnlyList<string> StateFiles() => Directory.Exists(StateFolder) ? Directory.GetFiles(StateFolder) : [];
 
@@ -509,7 +515,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         var f = _server.AddReadyFile(Account, Sender, Receiver, "vecchio.bin", data, withSha: false);
         _server.CorruptContentTimes = 1; // non si vede: senza impronta non si confronta (e non si dice «rovinato»)
         var m = Manager(Receiver);
-        await Wait(m, m.Receive(new IncomingFile(f.Id, Sender, "vecchio.bin", data.Length, DateTimeOffset.UnixEpoch), Inbox));
+        await Wait(m, Receive(m, new IncomingFile(f.Id, Sender, "vecchio.bin", data.Length, DateTimeOffset.UnixEpoch), Inbox));
 
         Assert.True(File.Exists(Path.Combine(Inbox, "vecchio.bin")));
         Assert.Equal(3, _server.ContentRanges.Count); // nessun secondo giro
@@ -527,7 +533,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         Assert.Equal(0, f.Size);
 
         var r = Manager(Receiver);
-        await Wait(r, r.Receive(new IncomingFile(f.Id, Sender, "vuoto.txt", 0, DateTimeOffset.UnixEpoch), Inbox));
+        await Wait(r, Receive(r, new IncomingFile(f.Id, Sender, "vuoto.txt", 0, DateTimeOffset.UnixEpoch), Inbox));
         Assert.Equal(0, new FileInfo(Path.Combine(Inbox, "vuoto.txt")).Length);
         Assert.Empty(_server.Files);
     }
@@ -547,7 +553,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         var (f, incoming, data) = Incoming();
         var m = Manager(Receiver);
         _server.HoldRangesAfter(0);
-        var id = m.Receive(incoming, Inbox);
+        var id = Receive(m, incoming, Inbox);
         await _server.WaitHeldAsync(4);
         await Task.Delay(150);
         Assert.Equal(4, _server.ContentRanges.Count);
@@ -571,7 +577,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         var (_, incoming, data) = Incoming();
         var m = Manager(Receiver);
         _server.HoldRangesAfter(3);
-        var id = m.Receive(incoming, Inbox);
+        var id = Receive(m, incoming, Inbox);
         await _server.WaitHeldAsync(1);
         m.Pause(id);
         await Wait(m, id);
@@ -599,7 +605,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         var (_, incoming, data) = Incoming();
         var first = Manager(Receiver);
         _server.HoldRangesAfter(3);
-        var id = first.Receive(incoming, Inbox);
+        var id = Receive(first, incoming, Inbox);
         await _server.WaitHeldAsync(1);
         first.Dispose();
         await Wait(first, id);
@@ -608,7 +614,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         var second = Manager(Receiver);
         second.Restore();
         Assert.True(second.IsReceiving(incoming.Id)); // il controllo dei file in arrivo non lo richiede
-        Assert.Equal(id, second.Receive(incoming, Inbox));
+        Assert.Equal(id, Receive(second, incoming, Inbox));
         await Wait(second, id);
         Assert.Equal(data, File.ReadAllBytes(Path.Combine(Inbox, "foto.raw")));
     }
@@ -619,7 +625,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         var (_, incoming, data) = Incoming();
         _server.CorruptContentTimes = 1;
         var m = Manager(Receiver);
-        await Wait(m, m.Receive(incoming, Inbox));
+        await Wait(m, Receive(m, incoming, Inbox));
 
         Assert.Equal(data, File.ReadAllBytes(Path.Combine(Inbox, "foto.raw")));
         Assert.Equal(20, _server.ContentRanges.Count); // tutti i pezzi due volte
@@ -632,7 +638,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         var (f, incoming, _) = Incoming();
         _server.CorruptContentTimes = 2;
         var m = Manager(Receiver);
-        await Wait(m, m.Receive(incoming, Inbox));
+        await Wait(m, Receive(m, incoming, Inbox));
 
         Assert.Contains(Notes, n => n.Contains(VpnTransferText.CorruptText("foto.raw"), StringComparison.Ordinal));
         Assert.Empty(Directory.GetFiles(Inbox)); // né il file né il .part
@@ -647,7 +653,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         var (f, incoming, _) = Incoming();
         var m = Manager(Receiver);
         _server.HoldRangesAfter(2);
-        var id = m.Receive(incoming, Inbox);
+        var id = Receive(m, incoming, Inbox);
         await _server.WaitHeldAsync(1);
 
         await m.CancelAsync(id).WaitAsync(Limit);
@@ -667,7 +673,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         await File.WriteAllTextAsync(Path.Combine(Inbox, "foto.raw.part"), "di qualcun altro");
         var (_, incoming, data) = Incoming();
         var m = Manager(Receiver);
-        await Wait(m, m.Receive(incoming, Inbox));
+        await Wait(m, Receive(m, incoming, Inbox));
 
         Assert.Equal("c'era già", File.ReadAllText(Path.Combine(Inbox, "foto.raw")));
         Assert.Equal("di qualcun altro", File.ReadAllText(Path.Combine(Inbox, "foto.raw.part")));
@@ -693,7 +699,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         Assert.Contains(VpnFileModel.SentText(Receiver, "relazione.bin"), Notes);
 
         var r = Manager(Receiver);
-        await Wait(r, r.Receive(new IncomingFile(f.Id, Sender, f.Name, f.Size, DateTimeOffset.UnixEpoch), Inbox));
+        await Wait(r, Receive(r, new IncomingFile(f.Id, Sender, f.Name, f.Size, DateTimeOffset.UnixEpoch), Inbox));
         Assert.Equal(data, File.ReadAllBytes(Path.Combine(Inbox, "relazione.bin")));
         Assert.Contains(_server.Requests, x => x.Path == $"/v1/vpn/files/{f.Id}/content" && x.Status == 404);
         Assert.Contains(_server.Requests, x => x.Path == $"/v1/vpn/files/{f.Id}/accept" && x.Status == 200);
@@ -846,7 +852,7 @@ public sealed class FileAPezziTests : IAsyncLifetime
         var received = new List<string>();
         var notes = new List<string>();
         var c = new IncomingFilesCoordinator(() => true, _ => Task.FromResult<IReadOnlyList<IncomingFile>>([a, b]),
-            () => Inbox, (f, folder) => received.Add(f.Id + "@" + folder), notes.Add,
+            () => Inbox, (f, folder) => { received.Add(f.Id + "@" + folder); return true; }, notes.Add,
             busy: f => f.Id == "a");
         await c.CheckAsync();
         Assert.Equal(["b@" + Inbox], received);

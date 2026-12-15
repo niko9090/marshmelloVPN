@@ -117,6 +117,15 @@ di quel repository. marshmelloVPN usa solo questa parte:
   come SYSTEM) si scarica da solo nella cartella dei ricevuti, e alla fine c'è un solo avviso. Una ricezione fermata da
   un errore che non si riprova (un `4xx`, il disco) riparte da sola dopo 1, 2, 4 e 8 minuti, poi ogni 15; l'avviso
   dell'errore si dà solo la prima volta.
+  Un file lo riceve una sola app per PC (regola comune con RdpManager per Windows):
+  - prima di riceverlo, l'app apre in esclusiva `%LOCALAPPDATA%\RdpManagerVPN\ricezioni\<id>.lock` (OpenOrCreate,
+    FileShare.None, DeleteOnClose; la cartella si crea se serve). `<id>` è l'id del server se ha solo `[A-Za-z0-9_-]`,
+    altrimenti lo SHA-256 dei suoi byte UTF-8 in esadecimale;
+  - se il file è in uso (violazione di condivisione) lo sta ricevendo l'altra app: quel giro si salta senza avvisi;
+  - il lucchetto si tiene per scaricamento, rinomina e `done` / `accept`, e si rilascia in pausa. Se l'app si chiude
+    o si blocca, lo rilascia Windows;
+  - un `404` prima del primo byte (o dopo aver aspettato l'altra app) toglie il file dall'elenco senza avvisi: l'ha
+    ritirato l'altra app.
   Errori: rete, `5xx` (non `507`), `408`, `429` (non `too_many_files`) e `422 part_corrupt` si riprovano da soli con attese
   di 1, 2, 4… secondi fino a un minuto, senza fine finché l'utente non mette in pausa o annulla; `507 server_full`,
   `429 too_many_files` e gli altri `4xx` (`recipient_not_found`, `part_size`, `invalid_part`, `part_sha_missing`…) fermano

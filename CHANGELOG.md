@@ -16,11 +16,13 @@
 - Alla fine c'è un solo avviso di Windows, «Ricevuto «nome» da PC», con il percorso, e un clic apre la cartella col file
   selezionato. Prima, per i file da 50 MB in su, c'era anche un avviso alla partenza.
 - Niente più domande. La voce «Chiedi prima di salvare i file in arrivo» non c'è più, e con lei la finestra Accetta /
-  Rifiuta / Più tardi. Anche con RdpManager aperto con lo stesso account i file li scarica marshmelloVPN: prima li
-  lasciava a RdpManager, che chiedeva Accetta o Rifiuta (e con RdpManager bloccato non li scaricava nessuno).
+  Rifiuta / Più tardi. Anche con RdpManager aperto con lo stesso account marshmelloVPN non lascia più i file a lui:
+  prima RdpManager chiedeva Accetta o Rifiuta (e, se era bloccato, non li scaricava nessuno).
 - Se una ricezione si ferma per un errore (il server la rifiuta, il disco non scrive), riparte da sola dopo un minuto,
   poi con attese più lunghe fino a 15 minuti: non serve più «Riprendi». L'avviso dell'errore arriva una volta sola.
   L'elenco «Trasferimenti» serve solo a guardare, mettere in pausa e annullare.
+- Con RdpManager aperto sullo stesso PC ogni file lo riceve una sola delle due app, niente copie doppie: un lucchetto
+  comune in `%LOCALAPPDATA%\RdpManagerVPN\ricezioni`.
 
 ## 2.9.0
 

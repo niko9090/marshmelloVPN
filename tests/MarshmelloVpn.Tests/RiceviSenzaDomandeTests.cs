@@ -38,6 +38,7 @@ public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
     private string Work => Path.Combine(_dir, "lavoro");
     private string Downloads => Path.Combine(_dir, "Download");
     private string SettingsPath => Path.Combine(_dir, "impostazioni.json");
+    private string LockFolder => Path.Combine(_dir, "ricezioni");
 
     public async Task InitializeAsync()
     {
@@ -51,9 +52,9 @@ public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
             await sync.SignInAsync(_server.Url, User, Password);
         }
         _net = new NetworkBackend(() => MyAddress, Work, Path.Combine(_dir, "appdata"), login: Login);
-        _transfers = new VpnTransferManager(_net, Path.Combine(_dir, "trasferimenti"), () => 4,
+        _transfers = new VpnTransferManager(_net, Path.Combine(_dir, "trasferimenti"), LockFolder, () => 4,
             (text, open) => { lock (_notes) _notes.Add((text, open)); },
-            delay: (_, _) => Task.CompletedTask, now: Now, downloadPartSize: Part);
+            delay: (_, ct) => Task.Delay(5, ct), now: Now, downloadPartSize: Part);
     }
 
     public async Task DisposeAsync()
@@ -95,6 +96,8 @@ public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
         new Random(length).NextBytes(data);
         return data;
     }
+
+    private int ContentCalls() => _server.Requests.Count(r => r.Path.EndsWith("/content", StringComparison.Ordinal));
 
     private List<(string Text, string? Open)> Notes()
     {
@@ -253,7 +256,6 @@ public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
         _server.AddReadyFile(User, Phone, Pc, "video.mp4", data);
         _server.ContentError = (HttpStatusCode.Forbidden, "forbidden", "Accesso negato al file.");
         var receiver = Receiver();
-        int ContentCalls() => _server.Requests.Count(r => r.Path.EndsWith("/content", StringComparison.Ordinal));
 
         await receiver.CheckAsync();
         await UntilAsync(() => _transfers.Snapshot() is [{ State: VpnTransferState.Stopped }]);
@@ -296,6 +298,153 @@ public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
     [InlineData(30, 15)]
     public void RicezioneFerma_AtteseCrescenti_FinoAQuindiciMinuti(int retries, int minutes) =>
         Assert.Equal(TimeSpan.FromMinutes(minutes), VpnTransferManager.ReceiveRetryDelay(retries));
+
+    // ── una sola app riceve: il lucchetto comune con RdpManager ──
+
+    private string LockPath(string fileId) => Path.Combine(LockFolder, fileId + ".lock");
+
+    /// <summary>«L'altra app» (RdpManager) che prende il lucchetto con la regola comune.</summary>
+    private FileStream OtherApp(string fileId)
+    {
+        Directory.CreateDirectory(LockFolder);
+        return new FileStream(LockPath(fileId), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+    }
+
+    private bool LockIsFree(string fileId)
+    {
+        try
+        {
+            using var _ = OtherApp(fileId);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    [Fact]
+    public async Task LucchettoTenutoDallAltraApp_IlFileSiSalta_SenzaAvvisi_EQuandoLoLasciaArriva()
+    {
+        Settings("");
+        var data = Data(Part + 5);
+        var f = _server.AddReadyFile(User, Phone, Pc, "video.mp4", data);
+        var receiver = Receiver();
+
+        using (OtherApp(f.Id))
+        {
+            await receiver.CheckAsync();
+            await receiver.CheckAsync();
+            Assert.Empty(_transfers.Snapshot());
+            Assert.Empty(Notes());
+            Assert.Empty(_otherNotes);
+            Assert.Equal(0, ContentCalls());
+            Assert.Single(_server.Files); // lo sta ricevendo l'altra app: sul server c'è ancora
+        }
+
+        var (text, open) = await ReceiveAsync(receiver); // lasciato senza ritirarlo (chiusa o bloccata): lo prende questa
+        var saved = Path.Combine(Downloads, "video.mp4");
+        Assert.Equal(saved, open);
+        Assert.Equal(data, File.ReadAllBytes(saved));
+        Assert.StartsWith("Ricevuto «video.mp4»", text);
+    }
+
+    [Fact]
+    public async Task IlLucchettoSiTiene_FinoADoneCompreso()
+    {
+        Settings("");
+        var gate = new TaskCompletionSource();
+        _server.DoneGate = gate.Task;
+        var f = _server.AddReadyFile(User, Phone, Pc, "relazione.pdf", Data(2 * Part));
+
+        await Receiver().CheckAsync();
+        await UntilAsync(() => _server.DoneWaiting == 1);
+        Assert.True(File.Exists(Path.Combine(Downloads, "relazione.pdf"))); // scaricato e rinominato...
+        Assert.False(LockIsFree(f.Id)); // ...ma il lucchetto è ancora preso: done non ha risposto
+        Assert.Empty(Notes());
+
+        gate.SetResult();
+        await UntilAsync(() => Notes().Count == 1 && _transfers.Snapshot().Count == 0);
+        await UntilAsync(() => !File.Exists(LockPath(f.Id))); // chiuso subito dopo done (DeleteOnClose)
+        Assert.True(LockIsFree(f.Id));
+        Assert.Empty(_server.Files);
+    }
+
+    [Fact]
+    public async Task InPausa_IlLucchettoELibero_EAllaRipresaSiAspettaChiLHaPreso()
+    {
+        Settings("");
+        var data = Data(4 * Part);
+        var f = _server.AddReadyFile(User, Phone, Pc, "video.mp4", data);
+        _server.HoldRangesAfter(1);
+        await Receiver().CheckAsync();
+        await _server.WaitHeldAsync(1);
+        Assert.False(LockIsFree(f.Id));
+        var id = Assert.Single(_transfers.Snapshot()).Id;
+
+        _transfers.Pause(id);
+        await UntilAsync(() => LockIsFree(f.Id)); // in pausa il lucchetto si rilascia
+        await UntilAsync(() => _server.HeldNow == 0);
+        _server.Release();
+        await UntilAsync(() => _server.ActiveRequests == 0);
+
+        // intanto lo prende l'altra app: alla ripresa questa aspetta, senza scaricare e senza avvisi
+        using (OtherApp(f.Id))
+        {
+            int calls = ContentCalls();
+            _transfers.Resume(id);
+            await UntilAsync(() => _transfers.Snapshot() is [{ Message: VpnTransferText.OtherAppText }]);
+            await Task.Delay(50);
+            Assert.Equal(calls, ContentCalls());
+        }
+
+        // l'altra app lo lascia senza averlo ritirato: questa riparte da dove era e lo finisce
+        await UntilAsync(() => Notes().Count == 1 && _transfers.Snapshot().Count == 0);
+        Assert.Equal(data, File.ReadAllBytes(Path.Combine(Downloads, "video.mp4")));
+        Assert.StartsWith("Ricevuto «video.mp4»", Assert.Single(Notes()).Text);
+    }
+
+    [Fact]
+    public async Task FileGiaRitiratoDallAltraApp_SparisceSenzaAvvisi()
+    {
+        // fra l'elenco e il lucchetto l'altra app l'ha finito e ha chiamato done: il server non ce l'ha più
+        var id = _transfers.Receive(new IncomingFile("gia-ritirato", Phone, "video.mp4", 3 * Part, default), Downloads);
+
+        Assert.NotNull(id);
+        await UntilAsync(() => _transfers.Snapshot().Count == 0);
+        await UntilAsync(() => LockIsFree("gia-ritirato"));
+        Assert.Empty(Notes());
+        Assert.Empty(Directory.GetFiles(Downloads)); // niente .part lasciati
+    }
+
+    [Theory]
+    [InlineData("0f3c9a5e7b2d4c18a6e9f0b1c2d3e4f5")]
+    [InlineData("Ab_9-z")]
+    public void IdSemplice_EIlNomeDelLucchetto(string fileId) => Assert.Equal(fileId + ".lock", VpnReceiveLock.FileName(fileId));
+
+    [Theory]
+    [InlineData("../segreto", "3177a1fc68c6453d0546f298275c14fdac6b31f053aca136996f4fee248af220")]
+    [InlineData("foto di casa", "da8fc841d49e285a07a447ae0e8283953c9429ce3b077979a534cc86dee89b8f")]
+    public void IdConCaratteriStrani_UsaLImpronta(string fileId, string sha256)
+    {
+        Assert.Equal(sha256 + ".lock", VpnReceiveLock.FileName(fileId)); // SHA-256 dei byte UTF-8, esadecimale
+
+        using var held = VpnReceiveLock.TryTake(LockFolder, fileId);
+        Assert.NotNull(held);
+        Assert.True(File.Exists(Path.Combine(LockFolder, sha256 + ".lock"))); // dentro la cartella, mai fuori
+        Assert.Null(VpnReceiveLock.TryTake(LockFolder, fileId)); // preso: per l'altra app è occupato
+    }
+
+    [Fact]
+    public void IdVuotoOAccentato_UsaLImpronta()
+    {
+        foreach (var fileId in new[] { "", "caffè", "a.b" })
+        {
+            var expected = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(fileId)))
+                .ToLowerInvariant() + ".lock";
+            Assert.Equal(expected, VpnReceiveLock.FileName(fileId));
+        }
+    }
 
     // ── nessuna finestra ──
 

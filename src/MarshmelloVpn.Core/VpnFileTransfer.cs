@@ -322,14 +322,16 @@ internal static class KnownDownloads
 /// scelta della cartella o del nome. Ogni file nuovo va a <c>receive</c> (i «Trasferimenti», che alla fine
 /// danno l'unico avviso) nella cartella che <c>folder</c> dice in quel momento (impostazioni, altrimenti «Download»).
 /// Testi e comandi da un altro dispositivo vanno ai loro delegati. <c>busy</c>: file già nei trasferimenti (anche ripresi
-/// dopo un riavvio), da non scaricare di nuovo. Se la ricezione non riesce a partire (disco, cartella) lo si dice una
-/// volta sola e si riprova al giro dopo: il file è ancora sul server.
+/// dopo un riavvio), da non scaricare di nuovo. <c>receive</c> restituisce falso se il file lo sta già ricevendo l'altra
+/// app sullo stesso PC (<see cref="VpnReceiveLock"/>): si salta senza dire niente e si riprova al giro dopo. Se la
+/// ricezione non riesce a partire (disco, cartella) lo si dice una volta sola e si riprova al giro dopo: il file è ancora
+/// sul server.
 /// </summary>
 public sealed class IncomingFilesCoordinator(
     Func<bool> signedIn,
     Func<CancellationToken, Task<IReadOnlyList<IncomingFile>>> load,
     Func<string> folder,
-    Action<IncomingFile, string> receive,
+    Func<IncomingFile, string, bool> receive,
     Action<string> notify,
     Func<IncomingFile, CancellationToken, Task>? text = null,
     Func<IncomingFile, CancellationToken, Task>? command = null,
@@ -392,7 +394,8 @@ public sealed class IncomingFilesCoordinator(
                     continue; // già nei trasferimenti: lo finisce chi lo sta scaricando
                 try
                 {
-                    receive(file, folder());
+                    if (!receive(file, folder()))
+                        _handled.Remove(file.Id); // lo sta ricevendo l'altra app: al giro dopo, finito, non è più nell'elenco
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
                 {

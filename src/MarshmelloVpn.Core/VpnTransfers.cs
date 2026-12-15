@@ -103,6 +103,7 @@ public sealed class VpnTransferManager : IDisposable
 
     private readonly IVpnFileSession _session;
     private readonly string _folder;
+    private readonly string _locks;
     private readonly Func<int> _parallel;
     private readonly Action<string, string?> _notify;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
@@ -126,26 +127,38 @@ public sealed class VpnTransferManager : IDisposable
         public DateTime StoppedAt;
         /// <summary>Quante volte una ricezione ferma è ripartita da sola (<see cref="RetryStoppedReceives"/>).</summary>
         public int AutoRetries;
+        /// <summary>Lucchetto della ricezione preso da <see cref="Receive"/>, passato al lavoro che parte.</summary>
+        public VpnReceiveLock? Lock;
+        /// <summary>Il lucchetto l'aveva l'altra app: se poi il file non c'è più, l'ha ricevuto lei.</summary>
+        public bool OtherAppHadIt;
     }
 
-    /// <summary>Il trasferimento va fermato con questo messaggio (e, con <see cref="Remove"/>, tolto dall'elenco).</summary>
-    private sealed class TransferStop(string message, bool remove = false) : Exception(message)
+    /// <summary>
+    /// Il trasferimento va fermato con questo messaggio (e, con <see cref="Remove"/>, tolto dall'elenco). <see cref="Quiet"/>:
+    /// senza fumetto.
+    /// </summary>
+    private sealed class TransferStop(string message, bool remove = false, bool quiet = false) : Exception(message)
     {
         public bool Remove { get; } = remove;
+        public bool Quiet { get; } = quiet;
     }
 
     /// <summary>Il file da inviare è cambiato sul disco (grandezza o data), o non c'è più.</summary>
     private sealed class SourceChanged() : Exception("file cambiato");
 
     /// <param name="stateFolder">Cartella dello stato dei trasferimenti (un .json per trasferimento).</param>
+    /// <param name="receiveLocks">Cartella dei lucchetti delle ricezioni, comune con RdpManager: in produzione
+    /// <see cref="VpnReceiveLock.DefaultFolder"/>.</param>
     /// <param name="parallel">Quanti pezzi alla volta (letto a ogni avvio o ripresa; vedi <see cref="ClampParallel"/>).</param>
     /// <param name="notify">Messaggio per l'utente (fine, errore) e il file da aprire al clic (o null).</param>
     /// <param name="delay">Attesa fra i tentativi (prove: finta, senza attese vere).</param>
-    public VpnTransferManager(IVpnFileSession session, string stateFolder, Func<int> parallel, Action<string, string?> notify,
-        Func<TimeSpan, CancellationToken, Task>? delay = null, Func<DateTime>? now = null, long downloadPartSize = DefaultDownloadPartSize)
+    public VpnTransferManager(IVpnFileSession session, string stateFolder, string receiveLocks, Func<int> parallel,
+        Action<string, string?> notify, Func<TimeSpan, CancellationToken, Task>? delay = null, Func<DateTime>? now = null,
+        long downloadPartSize = DefaultDownloadPartSize)
     {
         _session = session;
         _folder = stateFolder;
+        _locks = receiveLocks;
         _parallel = parallel;
         _notify = notify;
         _delay = delay ?? Task.Delay;
@@ -177,19 +190,26 @@ public sealed class VpnTransferManager : IDisposable
     }
 
     /// <summary>Scarica il file in arrivo nella cartella <paramref name="folder"/>. Se lo si sta già scaricando, quello.</summary>
-    public string Receive(IncomingFile file, string folder)
+    /// <returns>
+    /// L'id del trasferimento; null se il lucchetto della ricezione (<see cref="VpnReceiveLock"/>) lo tiene l'altra app, che
+    /// sta già ricevendo quel file: niente da fare, si riprova al giro dopo.
+    /// </returns>
+    public string? Receive(IncomingFile file, string folder)
     {
         lock (_lock)
         {
             if (_list.FirstOrDefault(x => x.Record.Kind == VpnTransferKind.Receive && x.Record.FileId == file.Id) is { } existing)
                 return existing.Record.Id;
         }
+        if (VpnReceiveLock.TryTake(_locks, file.Id) is not { } held)
+            return null;
         var r = new VpnTransferRecord
         {
             Id = Guid.NewGuid().ToString("N"), Kind = VpnTransferKind.Receive, AccountKey = _session.AccountKey, Name = file.FileName, Peer = file.From,
             PeerName = file.From, Size = file.Size, FileId = file.Id, Folder = folder,
         };
         var t = Add(r);
+        t.Lock = held; // lo tiene il lavoro che parte adesso, fino a done
         Save(r);
         Start(t);
         return r.Id;
@@ -361,7 +381,11 @@ public sealed class VpnTransferManager : IDisposable
         lock (_lock)
         {
             if (_disposed)
+            {
+                t.Lock?.Dispose();
+                t.Lock = null;
                 return;
+            }
             t.State = VpnTransferState.Running;
             t.Message = "";
             t.Samples.Clear();
@@ -375,6 +399,12 @@ public sealed class VpnTransferManager : IDisposable
 
     private async Task RunAsync(Transfer t, CancellationToken ct)
     {
+        VpnReceiveLock? held;
+        lock (_lock)
+        {
+            held = t.Lock;
+            t.Lock = null;
+        }
         try
         {
             var account = _session.AccountKey;
@@ -383,9 +413,15 @@ public sealed class VpnTransferManager : IDisposable
             if (!string.Equals(t.Record.AccountKey, account, StringComparison.OrdinalIgnoreCase))
                 throw new TransferStop(VpnTransferText.OtherAccountText); // con l'account nuovo andrebbe a un altro PC
             if (t.Record.Kind == VpnTransferKind.Send)
+            {
                 await SendAsync(t, ct);
+            }
             else
-                await ReceiveAsync(t, ct);
+            {
+                // ripresa, ripartenza o riavvio: il lucchetto si riprende qui (in pausa o fermo non lo si tiene)
+                held ??= await TakeLockAsync(t, ct);
+                await ReceiveAsync(t, ct); // fino a done compreso: solo dopo l'altra app può riprenderlo
+            }
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
@@ -399,7 +435,7 @@ public sealed class VpnTransferManager : IDisposable
         }
         catch (TransferStop stop)
         {
-            Stop(t, stop.Message, stop.Remove);
+            Stop(t, stop.Message, stop.Remove, stop.Quiet);
         }
         catch (Exception ex)
         {
@@ -407,11 +443,35 @@ public sealed class VpnTransferManager : IDisposable
         }
         finally
         {
+            held?.Dispose();
             Raise();
         }
     }
 
-    private void Stop(Transfer t, string message, bool remove)
+    /// <summary>Ogni quanto si riprova il lucchetto che tiene l'altra app (come il controllo dei file in arrivo).</summary>
+    internal static readonly TimeSpan LockRetry = TimeSpan.FromSeconds(VpnFileModel.CheckSeconds);
+
+    /// <summary>
+    /// Il lucchetto di una ricezione che riparte: se lo tiene l'altra app (che l'ha preso mentre questa era in pausa o
+    /// ferma), si aspetta che lo lasci, dicendolo nell'elenco.
+    /// </summary>
+    private async Task<VpnReceiveLock> TakeLockAsync(Transfer t, CancellationToken ct)
+    {
+        while (true)
+        {
+            if (VpnReceiveLock.TryTake(_locks, t.Record.FileId) is { } held)
+            {
+                if (t.OtherAppHadIt)
+                    SetMessage(t, "");
+                return held;
+            }
+            t.OtherAppHadIt = true;
+            SetMessage(t, VpnTransferText.OtherAppText);
+            await _delay(LockRetry, ct);
+        }
+    }
+
+    private void Stop(Transfer t, string message, bool remove, bool quiet = false)
     {
         bool receive = t.Record.Kind == VpnTransferKind.Receive;
         bool again;
@@ -432,7 +492,7 @@ public sealed class VpnTransferManager : IDisposable
         else
             Save(t.Record);
         // una ricezione ripartita da sola che si ferma di nuovo: il fumetto c'è già stato, l'elenco dice il motivo
-        if (!again)
+        if (!again && !quiet)
             Notify(VpnTransferText.StoppedText(t.Record, message, retrying: receive && !remove), null);
     }
 
@@ -830,8 +890,11 @@ public sealed class VpnTransferManager : IDisposable
                 }
                 catch (SyncServerException ex) when (ex.Status == HttpStatusCode.NotFound)
                 {
+                    // nessun byte arrivato, o il lucchetto l'aveva l'altra app: l'ha ritirato lei (anche fra l'elenco e il
+                    // lucchetto), e l'avviso l'ha dato lei
+                    bool taken = parts.Received.Count == 0 || t.OtherAppHadIt;
                     DeletePartial(r);
-                    throw new TransferStop(VpnFileModel.ReceiveError(ex), remove: true);
+                    throw new TransferStop(VpnFileModel.ReceiveError(ex), remove: true, quiet: taken);
                 }
                 if (parts.Sha256.Length == 0)
                     break; // file arrivato sul server prima della 1.4.0: niente impronta da confrontare, niente calcolo
@@ -933,7 +996,7 @@ public sealed class VpnTransferManager : IDisposable
         }
         catch (SyncServerException ex) when (ex.Status == HttpStatusCode.NotFound)
         {
-            throw new TransferStop(VpnFileModel.ReceiveError(ex), remove: true);
+            throw new TransferStop(VpnFileModel.ReceiveError(ex), remove: true, quiet: true); // ritirato dall'altra app (o scaduto)
         }
         r.SavedPath = saved;
         Finish(t, VpnFileModel.ReceivedText(file, saved), saved);
@@ -1260,4 +1323,6 @@ public static class VpnTransferText
     }
 
     public const string RetryingText = "Riprovo da solo fra poco.";
+
+    public const string OtherAppText = "lo sta ricevendo l'altra app (RdpManager): aspetto che finisca…";
 }
