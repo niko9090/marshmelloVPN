@@ -446,6 +446,39 @@ public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
         }
     }
 
+    // ── testi: senza lucchetto, il 404 sparisce in silenzio ──
+
+    [Fact]
+    public async Task Testo_GiaRitiratoDallAltraApp_SparisceInSilenzio()
+    {
+        // i testi (.mvpn.txt) non hanno il lucchetto dei file: con RdpManager aperto sullo stesso PC li ritira la prima app
+        // che fa accept, e l'altra riceve 404. Per lei il testo sparisce senza avvisi («non più disponibile» sarebbe falso:
+        // il testo è arrivato, nell'altra app)
+        _server.AddReadyFile(User, Phone, Pc, "messaggio.mvpn.txt", VpnTextMessage.Encode("ciao dal telefono"));
+        var otherApp = new NetworkBackend(() => MyAddress, Work, Path.Combine(_dir, "appdata-altra-app"), login: Login);
+        string? otherGot = null;
+        var shown = new List<string>();
+        var receiver = new FileReceiver(_net, _transfers, SettingsPath, text => { lock (_otherNotes) _otherNotes.Add(text); },
+            text: async (file, ct) =>
+            {
+                otherGot = await otherApp.ReceiveTextAsync(file, ct); // l'altra app fa accept per prima
+                shown.Add(await _net.ReceiveTextAsync(file, ct));
+            },
+            downloads: () => Downloads, isSystem: () => false);
+
+        await receiver.CheckAsync();
+        Assert.Equal("ciao dal telefono", otherGot);
+        Assert.Empty(shown);
+        Assert.Single(_server.Requests, r => r.Method == "POST" && r.Path.EndsWith("/accept", StringComparison.Ordinal) && r.Status == 404);
+        Assert.Empty(_server.Files);
+
+        await receiver.CheckAsync(); // al giro dopo non c'è più niente da ricevere
+        lock (_otherNotes)
+            Assert.Empty(_otherNotes);
+        Assert.Empty(Notes());
+        Assert.Empty(shown);
+    }
+
     // ── nessuna finestra ──
 
     /// <summary>

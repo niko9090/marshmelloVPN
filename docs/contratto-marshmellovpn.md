@@ -129,7 +129,9 @@ di quel repository. marshmelloVPN usa solo questa parte:
   - il lucchetto si tiene per scaricamento, rinomina e `done` / `accept`, e si rilascia in pausa. Se l'app si chiude
     o si blocca, lo rilascia Windows;
   - un `404` prima del primo byte (o dopo aver aspettato l'altra app) toglie il file dall'elenco senza avvisi: l'ha
-    ritirato l'altra app.
+    ritirato l'altra app;
+  - i testi (`.mvpn.txt`) non hanno il lucchetto: li ritira con `accept` la prima app che ci arriva, e per l'altra un
+    `404` sull'`accept` di un testo sparisce senza avvisi.
   Errori: rete, `5xx` (non `507`), `408`, `429` (non `too_many_files`) e `422 part_corrupt` si riprovano da soli con attese
   di 1, 2, 4… secondi fino a un minuto, senza fine finché l'utente non mette in pausa o annulla; `507 server_full`,
   `429 too_many_files` e gli altri `4xx` (`recipient_not_found`, `part_size`, `invalid_part`, `part_sha_missing`…) fermano

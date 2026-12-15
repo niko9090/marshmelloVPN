@@ -227,11 +227,14 @@ public static class VpnFileModel
         _ => "Invio non riuscito: " + ex.Message,
     };
 
+    /// <summary>Il server dice che il file non c'è più (404): annullato da chi lo manda, o già ritirato da un'altra app.</summary>
+    public static bool IsGone(Exception ex) =>
+        ex is SyncServerException { Code: "not_found" } or SyncServerException { Status: HttpStatusCode.NotFound };
+
     public static string ReceiveError(Exception ex) => ex switch
     {
         SyncUnreachableException => "Il server non risponde: il file non è stato scaricato. Riproverò al prossimo avvio.",
-        SyncServerException { Code: "not_found" } or SyncServerException { Status: HttpStatusCode.NotFound } =>
-            "Il file non è più disponibile sul server.",
+        _ when IsGone(ex) => "Il file non è più disponibile sul server.",
         SyncServerException s => s.Message,
         UnauthorizedAccessException or IOException => "Non riesco a salvare il file: " + ex.Message,
         _ => "Download non riuscito: " + ex.Message,
@@ -386,7 +389,10 @@ public sealed class IncomingFilesCoordinator(
                     catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
                                                    or HttpRequestException or IOException or UnauthorizedAccessException)
                     {
-                        notify(VpnFileModel.ReceiveError(ex));
+                        // 404: il testo l'ha già ritirato l'altra app (RdpManager aperto con lo stesso account). I testi non
+                        // hanno il lucchetto dei file: lo prende la prima che fa accept, e per l'altra sparisce in silenzio
+                        if (!VpnFileModel.IsGone(ex))
+                            notify(VpnFileModel.ReceiveError(ex));
                     }
                     continue;
                 }

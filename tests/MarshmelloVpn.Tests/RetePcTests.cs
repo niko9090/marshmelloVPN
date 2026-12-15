@@ -648,6 +648,29 @@ public sealed class TestiEDesktopRemotoTests
     }
 
     [Fact]
+    public async Task Testo_404_SparisceInSilenzio_GliAltriErroriSiDicono()
+    {
+        // 404: l'ha già ritirato l'altra app (RdpManager aperto con lo stesso account), i testi non hanno il lucchetto
+        var notes = new List<string>();
+        var c = new IncomingFilesCoordinator(() => true,
+            _ => Task.FromResult<IReadOnlyList<IncomingFile>>(
+                [File("messaggio.mvpn.txt", 5), File("altro.mvpn.txt", 5) with { Id = "id2" }, File("terzo.mvpn.txt", 5) with { Id = "id3" }]),
+            () => "ricevuti", (_, _) => true, notes.Add,
+            (f, _) => throw (f.Id switch
+            {
+                "id1" => new SyncServerException(HttpStatusCode.NotFound, "not_found", "File non trovato."),
+                "id2" => new SyncServerException(HttpStatusCode.NotFound, "", "Not Found"), // un 404 senza codice (proxy)
+                _ => new SyncServerException(HttpStatusCode.InternalServerError, "internal", "Errore del server."),
+            }));
+        await c.CheckAsync();
+        Assert.Equal(["Errore del server."], notes);
+        Assert.True(VpnFileModel.IsGone(new SyncServerException(HttpStatusCode.NotFound, "", "")));
+        Assert.True(VpnFileModel.IsGone(new SyncServerException(HttpStatusCode.Gone, "not_found", "")));
+        Assert.False(VpnFileModel.IsGone(new SyncServerException(HttpStatusCode.Forbidden, "forbidden", "")));
+        Assert.False(VpnFileModel.IsGone(new IOException("disco pieno")));
+    }
+
+    [Fact]
     public void DesktopRemoto_InRdpManager_ConNomeEIndirizzo_SoloSeAbbastanzaNuovo()
     {
         Assert.Equal(["--apri-pc", "PC FISSO", "10.66.0.3"], RdpManagerLauncher.Arguments("PC FISSO", "10.66.0.3"));

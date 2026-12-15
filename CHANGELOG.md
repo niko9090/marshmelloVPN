@@ -21,6 +21,8 @@
 - Se una ricezione si ferma per un errore (il server la rifiuta, il disco non scrive), riparte da sola dopo un minuto,
   poi con attese più lunghe fino a 15 minuti: non serve più «Riprendi». L'avviso dell'errore arriva una volta sola.
   L'elenco «Trasferimenti» serve solo a guardare, mettere in pausa e annullare.
+- Un messaggio di testo con RdpManager aperto sullo stesso PC lo mostra l'app che lo ritira per prima: l'altra non
+  avvisa più «Il file non è più disponibile sul server».
 - Con RdpManager aperto sullo stesso PC ogni file lo riceve una sola delle due app, niente copie doppie: un lucchetto
   comune in `%LOCALAPPDATA%\RdpManagerVPN\ricezioni`.
 
