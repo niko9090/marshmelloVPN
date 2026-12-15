@@ -215,89 +215,76 @@ public class VpnFileTransferTests : IDisposable
     public void Dimensione_in_italiano(long bytes, string expected) => Assert.Equal(expected, VpnFileModel.FormatSize(bytes));
 
     [Fact]
-    public void Testo_dell_avviso_ha_mittente_nome_e_dimensione()
+    public void Avviso_di_fine_dice_nome_mittente_e_dove()
     {
-        var text = VpnFileModel.PromptText(File1 with { Size = 2048 });
+        var text = VpnFileModel.ReceivedText(File1, @"D:\Ricevuti\relazione (1).pdf");
 
-        Assert.Contains("Casa", text);
-        Assert.Contains("«relazione.pdf»", text);
-        Assert.Contains("2 KB", text);
+        Assert.StartsWith("Ricevuto «relazione.pdf» da Casa", text);
+        Assert.EndsWith(@"Salvato in D:\Ricevuti\relazione (1).pdf", text);
     }
 
-    // ---------- coordinatore ----------
+    // ---------- coordinatore: ogni file si scarica da solo, senza domande ----------
 
     private sealed class Rig
     {
         public bool SignedIn = true;
         public List<IncomingFile> Server = [];
         public Exception? LoadError;
-        public Func<IncomingFile, IncomingFileDecision> Decide = _ => new IncomingFileDecision(IncomingFileChoice.Later);
-        public List<string> Asked = [], Accepted = [], Rejected = [], Notices = [];
-        public Exception? AcceptError;
+        public string Folder = "/ricevuti";
+        public List<string> Received = [], Notices = [];
+        public Exception? ReceiveError;
 
         public IncomingFilesCoordinator Build() => new(
             () => SignedIn,
             _ => LoadError is null ? Task.FromResult<IReadOnlyList<IncomingFile>>(Server.ToList()) : Task.FromException<IReadOnlyList<IncomingFile>>(LoadError),
-            (f, _) => { Asked.Add(f.Id); return Task.FromResult(Decide(f)); },
-            (f, folder, _) =>
+            () => Folder,
+            (f, folder) =>
             {
-                if (AcceptError is not null)
-                    return Task.FromException<string?>(AcceptError);
-                Accepted.Add(f.Id + "@" + folder);
-                return Task.FromResult<string?>(Path.Combine(folder, f.FileName));
+                if (ReceiveError is not null)
+                    throw ReceiveError;
+                Received.Add(f.Id + "@" + folder);
             },
-            (f, _) => { Rejected.Add(f.Id); return Task.CompletedTask; },
             Notices.Add);
     }
 
     [Fact]
-    public async Task Coordinatore_chiede_una_volta_sola_per_file()
+    public void Coordinatore_non_ha_piu_niente_per_chiedere()
     {
-        var rig = new Rig { Server = [File1] };
+        // fino alla 2.9.0 c'era un delegato «ask» con Accetta / Rifiuta / Più tardi, e uno per rifiutare
+        var parameters = typeof(IncomingFilesCoordinator).GetConstructors().Single().GetParameters().Select(p => p.Name).ToList();
+
+        Assert.DoesNotContain("ask", parameters);
+        Assert.DoesNotContain("reject", parameters);
+        Assert.Null(typeof(IncomingFile).Assembly.GetType("MarshmelloVpn.Core.IncomingFileDecision"));
+    }
+
+    [Fact]
+    public async Task Coordinatore_scarica_ogni_file_una_volta_sola_e_non_avvisa_lui()
+    {
+        var rig = new Rig { Server = [File1, File1 with { Id = "c3", FileName = "foto.jpg" }] };
         var c = rig.Build();
 
         await c.CheckAsync();
         await c.CheckAsync();
 
-        Assert.Equal(["a1b2"], rig.Asked); // «più tardi»: non richiesto di nuovo nella sessione
-        Assert.Empty(rig.Accepted);
-        Assert.Empty(rig.Rejected);
+        Assert.Equal(["a1b2@/ricevuti", "c3@/ricevuti"], rig.Received);
+        Assert.Empty(rig.Notices); // l'unico avviso lo dà il trasferimento, a file salvato
     }
 
     [Fact]
-    public async Task Coordinatore_accetta_nella_cartella_scelta_e_avvisa()
+    public async Task Coordinatore_usa_la_cartella_di_quel_momento()
     {
-        var rig = new Rig { Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/tmp/x") };
+        var rig = new Rig { Server = [File1] };
+        var c = rig.Build();
+        rig.Folder = "/scelta-adesso"; // cambiata dal menu dopo l'avvio
 
-        await rig.Build().CheckAsync();
+        await c.CheckAsync();
 
-        Assert.Equal(["a1b2@/tmp/x"], rig.Accepted);
-        Assert.Contains("relazione.pdf", Assert.Single(rig.Notices));
+        Assert.Equal(["a1b2@/scelta-adesso"], rig.Received);
     }
 
     [Fact]
-    public async Task Coordinatore_accetta_senza_cartella_usa_scaricati()
-    {
-        var rig = new Rig { Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept) };
-
-        await rig.Build().CheckAsync();
-
-        Assert.Equal(["a1b2@" + VpnFileModel.DefaultFolder()], rig.Accepted);
-    }
-
-    [Fact]
-    public async Task Coordinatore_rifiuta()
-    {
-        var rig = new Rig { Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Reject) };
-
-        await rig.Build().CheckAsync();
-
-        Assert.Equal(["a1b2"], rig.Rejected);
-        Assert.Empty(rig.Accepted);
-    }
-
-    [Fact]
-    public async Task Coordinatore_senza_accesso_o_con_server_giu_non_chiede_niente()
+    public async Task Coordinatore_senza_accesso_o_con_server_giu_non_fa_niente()
     {
         var rig = new Rig { Server = [File1], SignedIn = false };
         await rig.Build().CheckAsync();
@@ -306,115 +293,45 @@ public class VpnFileTransferTests : IDisposable
         rig.LoadError = new SyncUnreachableException("giù");
         await rig.Build().CheckAsync();
 
-        Assert.Empty(rig.Asked);
+        Assert.Empty(rig.Received);
         Assert.Empty(rig.Notices);
     }
 
     [Fact]
-    public async Task Coordinatore_segnala_il_salvataggio_fallito()
+    public async Task Coordinatore_ricezione_che_non_parte_lo_dice_una_volta_e_riprova_da_solo()
     {
-        var rig = new Rig
-        {
-            Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/x"),
-            AcceptError = new IOException("disco pieno"),
-        };
-
-        await rig.Build().CheckAsync();
-
-        Assert.Contains("disco pieno", Assert.Single(rig.Notices));
-    }
-
-    // dalla 2.5.0 il predefinito è il salvataggio automatico: nessun avviso prima, si dice chi ha mandato cosa e dove è finito
-
-    [Fact]
-    public async Task Coordinatore_automatico_salva_e_dice_chi_ha_mandato_il_file()
-    {
-        var rig = new Rig { Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/ricevuti", Automatic: true) };
+        var rig = new Rig { Server = [File1], ReceiveError = new IOException("disco pieno") };
         var c = rig.Build();
 
         await c.CheckAsync();
         await c.CheckAsync();
+        Assert.Contains("disco pieno", Assert.Single(rig.Notices)); // detto una volta sola
+        Assert.Empty(rig.Received);
 
-        Assert.Equal(["a1b2@/ricevuti"], rig.Accepted); // una volta sola
-        var notice = Assert.Single(rig.Notices);
-        Assert.Contains("Casa", notice);
-        Assert.Contains("«relazione.pdf»", notice);
-        Assert.Contains("ricevuti", notice);
+        rig.ReceiveError = null;
+        await c.CheckAsync();
+        await c.CheckAsync();
+        Assert.Equal(["a1b2@/ricevuti"], rig.Received); // ripartito da solo, una volta
+        Assert.Single(rig.Notices);
     }
 
     [Fact]
-    public async Task Coordinatore_automatico_con_server_muto_riprova_da_solo_e_avvisa_una_volta()
+    public async Task Coordinatore_non_si_sovrappone_mentre_il_giro_di_prima_aspetta()
     {
-        var rig = new Rig
-        {
-            Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/ricevuti", Automatic: true),
-            AcceptError = new SyncUnreachableException("giù"),
-        };
-        var c = rig.Build();
-
-        await c.CheckAsync();
-        await c.CheckAsync();
-        Assert.Equal(2, rig.Asked.Count); // riprovato al giro dopo, senza aspettare il prossimo avvio
-        Assert.Contains("riprovo", Assert.Single(rig.Notices)); // detto una volta sola
-
-        rig.AcceptError = null;
-        await c.CheckAsync();
-        await c.CheckAsync();
-        Assert.Equal(["a1b2@/ricevuti"], rig.Accepted);
-        Assert.Equal(2, rig.Notices.Count);
-        Assert.Contains("salvato in", rig.Notices[1]);
-    }
-
-    [Fact]
-    public async Task Coordinatore_automatico_con_cartella_non_scrivibile_avvisa_e_non_insiste()
-    {
-        var rig = new Rig
-        {
-            Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/ricevuti", Automatic: true),
-            AcceptError = new IOException("disco pieno"),
-        };
-        var c = rig.Build();
-
-        await c.CheckAsync();
-        await c.CheckAsync();
-
-        Assert.Single(rig.Asked);
-        Assert.Contains("disco pieno", Assert.Single(rig.Notices));
-    }
-
-    [Fact]
-    public async Task Coordinatore_con_avviso_e_server_muto_resta_come_prima()
-    {
-        var rig = new Rig
-        {
-            Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/x"),
-            AcceptError = new SyncUnreachableException("giù"),
-        };
-        var c = rig.Build();
-
-        await c.CheckAsync();
-        await c.CheckAsync();
-
-        Assert.Single(rig.Asked); // l'avviso non si ripresenta ogni 30 secondi
-        Assert.Contains("prossimo avvio", Assert.Single(rig.Notices));
-    }
-
-    [Fact]
-    public async Task Coordinatore_non_si_sovrappone_mentre_l_avviso_e_aperto()
-    {
-        var gate = new TaskCompletionSource<IncomingFileDecision>();
-        int asks = 0;
+        var gate = new TaskCompletionSource();
+        int loads = 0, texts = 0;
         var c = new IncomingFilesCoordinator(() => true,
-            _ => Task.FromResult<IReadOnlyList<IncomingFile>>([File1, File1 with { Id = "c3" }]),
-            (_, _) => { asks++; return gate.Task; },
-            (_, _, _) => Task.FromResult<string?>(""), (_, _) => Task.CompletedTask, _ => { });
+            _ => { loads++; return Task.FromResult<IReadOnlyList<IncomingFile>>([File1 with { FileName = "x.mvpn.txt" }, File1 with { Id = "c3" }]); },
+            () => "/ricevuti", (_, _) => { }, _ => { },
+            text: (_, _) => { texts++; return gate.Task; });
 
         var first = c.CheckAsync();
-        await c.CheckAsync(); // secondo giro mentre il primo aspetta la risposta: esce subito
-        Assert.Equal(1, asks);
-        gate.SetResult(new IncomingFileDecision(IncomingFileChoice.Later));
+        await c.CheckAsync(); // secondo giro mentre il primo aspetta il testo: esce subito
+        Assert.Equal((1, 1), (loads, texts));
+        gate.SetResult();
         await first.WaitAsync(TimeSpan.FromSeconds(5));
+        await c.CheckAsync();
 
-        Assert.Equal(2, asks); // dopo la risposta passa al file successivo
+        Assert.Equal((2, 1), (loads, texts));
     }
 }

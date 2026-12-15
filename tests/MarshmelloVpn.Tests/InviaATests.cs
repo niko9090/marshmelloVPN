@@ -237,19 +237,30 @@ public class InviaATests : IDisposable
     {
         var path = Path.Combine(_dir, "impostazioni.json");
         Assert.Equal("", new ClientSettings().CartellaFileRicevuti);
-        Assert.False(new ClientSettings().ChiediPrimaDiSalvare); // predefinito: i file in arrivo si salvano da soli
 
         File.WriteAllText(path, """{ "AvviaConWindows": false, "SempreViaHttps": true }"""); // file della 2.4.2
         var old = ClientSettings.Load(path);
         Assert.False(old.AvviaConWindows);
         Assert.True(old.SempreViaHttps);
         Assert.Equal("", old.CartellaFileRicevuti);
-        Assert.False(old.ChiediPrimaDiSalvare);
 
-        (old with { CartellaFileRicevuti = @"D:\Ricevuti", ChiediPrimaDiSalvare = true }).Save(path);
+        (old with { CartellaFileRicevuti = @"D:\Ricevuti" }).Save(path);
         var saved = ClientSettings.Load(path);
         Assert.Equal(@"D:\Ricevuti", saved.CartellaFileRicevuti);
-        Assert.True(saved.ChiediPrimaDiSalvare);
         Assert.True(saved.SempreViaHttps);
+    }
+
+    [Fact]
+    public void Impostazioni_LaVecchiaVoceChiediPrimaSiIgnora()
+    {
+        // file della 2.5–2.9 con «Chiedi prima di salvare i file in arrivo» acceso: si legge lo stesso, e la voce sparisce
+        var path = Path.Combine(_dir, "impostazioni.json");
+        File.WriteAllText(path, """{ "CartellaFileRicevuti": "D:\\Ricevuti", "ChiediPrimaDiSalvare": true }""");
+
+        var old = ClientSettings.Load(path);
+        Assert.Equal(@"D:\Ricevuti", old.CartellaFileRicevuti);
+
+        old.Save(path);
+        Assert.DoesNotContain("ChiediPrima", File.ReadAllText(path));
     }
 }

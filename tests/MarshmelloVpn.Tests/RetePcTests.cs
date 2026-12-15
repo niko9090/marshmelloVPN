@@ -634,18 +634,17 @@ public sealed class TestiEDesktopRemotoTests
     }
 
     [Fact]
-    public async Task FileInArrivo_IlTestoSiMostraSenzaDomande_GliAltriFileComePrima()
+    public async Task FileInArrivo_IlTestoSiMostraSenzaDomande_GliAltriFileSiScaricano()
     {
-        var asked = new List<string>();
+        var received = new List<string>();
         var shown = new List<string>();
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([File("messaggio.mvpn.txt", 5), File("foto.jpg", 5) with { Id = "id2" }]),
-            (f, _) => { asked.Add(f.FileName); return Task.FromResult(new IncomingFileDecision(IncomingFileChoice.Later)); },
-            (_, _, _) => Task.FromResult<string?>(""), (_, _) => Task.CompletedTask, _ => { },
+            () => "ricevuti", (f, _) => received.Add(f.FileName), _ => { },
             (f, _) => { shown.Add(f.FileName); return Task.CompletedTask; });
         await c.CheckAsync();
         Assert.Equal(["messaggio.mvpn.txt"], shown);
-        Assert.Equal(["foto.jpg"], asked);
+        Assert.Equal(["foto.jpg"], received);
     }
 
     [Fact]

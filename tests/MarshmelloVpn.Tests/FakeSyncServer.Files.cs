@@ -80,6 +80,9 @@ public sealed partial class FakeSyncServer
     /// <summary>Risposta di errore della creazione del caricamento (per esempio 404 <c>recipient_not_found</c>).</summary>
     public (HttpStatusCode Status, string Code, string Message)? CreateError { get; set; }
 
+    /// <summary>Risposta di errore di <c>/content</c> finché resta impostata (per esempio 403, che non si riprova).</summary>
+    public (HttpStatusCode Status, string Code, string Message)? ContentError { get; set; }
+
     public IReadOnlyList<StoredFile> Files
     {
         get { lock (_lock) return _files.Values.ToList(); }
@@ -525,6 +528,11 @@ public sealed partial class FakeSyncServer
         if (FindReady(ctx.Request, id) is not { } f)
         {
             await FileNotFound().ExecuteAsync(ctx);
+            return;
+        }
+        if (ContentError is { } error)
+        {
+            await Error(error.Status, error.Code, error.Message).ExecuteAsync(ctx);
             return;
         }
         long from = 0, to = f.Size - 1;

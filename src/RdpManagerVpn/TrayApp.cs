@@ -30,7 +30,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private readonly ToolStripMenuItem _updateItem = new("Cerca aggiornamenti");
     private readonly ToolStripMenuItem _planciaItem = new("Apri plancia");
     private readonly NetworkBackend _net;
-    private readonly IncomingFilesCoordinator _incoming;
+    private readonly FileReceiver _receiver;
     private readonly NetworkWatcher _watcher;
     private readonly VpnReconfirmer _reconfirm;
     private readonly System.Windows.Forms.Timer _watchTimer = new() { Interval = (int)NetworkWatcher.Interval.TotalMilliseconds };
@@ -42,7 +42,6 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private readonly EventWaitHandle _planciaSignal = PlanciaSignal.Create();
     private readonly RegisteredWaitHandle _planciaWait;
     private readonly ToolStripMenuItem _receiveItem = new("Cartella dei file ricevuti…");
-    private readonly ToolStripMenuItem _askItem = new("Chiedi prima di salvare i file in arrivo") { CheckOnClick = false };
     private readonly ToolStripMenuItem _transfersItem = new("Trasferimenti…");
     private readonly ToolStripMenuItem _parallelItem = new("Pezzi in parallelo");
     private readonly VpnTransferManager _transfers;
@@ -52,7 +51,6 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private SendToForm? _sendTo;
     private PlanciaForm? _plancia;
     private Action? _balloonAction;
-    private string? _lastSaved;
     private TunnelState _lastState = TunnelState.Spento;
     private VpnStatus? _lastDetails;
     private string _lastText = "Non connesso";
@@ -86,31 +84,11 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         // questo utente; i pezzi in parallelo si leggono dalle impostazioni a ogni avvio o ripresa.
         _transfers = new VpnTransferManager(_net, Path.Combine(AppPaths.DataFolder, "trasferimenti"),
             () => _settings?.PezziInParallelo ?? VpnTransferManager.DefaultParallel, OnTransferMessage); // _settings arriva più sotto
-        _incoming = new IncomingFilesCoordinator(
-            () => _net.Account.SignedIn && !_net.RdpManagerHandlesIncomingFiles(),
-            ct => _net.ListIncomingAsync(ct),
-            (file, _) =>
-            {
-                _lastSaved = null;
-                // le impostazioni si rileggono a ogni file: vale subito la scelta appena fatta dal menu
-                var settings = ClientSettings.Load(ClientPaths.Settings(programData));
-                var folder = VpnFileModel.ReceiveFolder(settings.CartellaFileRicevuti);
-                // predefinito: il file si salva da solo (arriva solo dai dispositivi del proprio account); l'avviso con
-                // Accetta / Rifiuta resta per chi accende «Chiedi prima di salvare i file in arrivo»
-                return Task.FromResult(settings.ChiediPrimaDiSalvare
-                    ? IncomingFilePrompt.Ask(file, folder)
-                    : new IncomingFileDecision(IncomingFileChoice.Accept, folder, Automatic: true));
-            },
-            (file, folder, _) =>
-            {
-                // file a pezzi (2.9.0): si scarica nei «Trasferimenti»; il fumetto di fine lo dà il trasferimento
-                _transfers.Receive(file, folder);
-                if (file.Size >= VpnTransferText.AnnounceBytes)
-                    ShowBalloon(VpnTransferText.ArrivingText(file), ShowTransfers, ToolTipIcon.Info);
-                return Task.FromResult<string?>(null);
-            },
-            (file, ct) => _net.RejectAsync(file, ct),
-            text => ShowBalloon(text, _lastSaved is { } saved ? () => OpenFolderOf(saved) : null, ToolTipIcon.Info),
+        // file in arrivo: si scaricano da soli, senza domande, nella cartella delle impostazioni o in «Download»; anche
+        // quando RdpManager è aperto (fino alla 2.9.0 li lasciava a lui, che chiede Accetta / Rifiuta). L'unico fumetto è
+        // quello di fine del trasferimento (OnTransferMessage), che con un clic apre la cartella col file selezionato.
+        _receiver = new FileReceiver(_net, _transfers, ClientPaths.Settings(programData),
+            text => ShowBalloon(text, null, ToolTipIcon.Warning),
             async (file, ct) =>
             {
                 var content = await _net.ReceiveTextAsync(file, ct);
@@ -118,8 +96,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
                 ShowMessages(_messages.Add(new ReceivedMessage(DateTimeOffset.Now, file.From, content)), activate: false);
                 System.Media.SystemSounds.Asterisk.Play();
             },
-            (file, ct) => OnRemoteUpdateAsync(file, ct),
-            file => _transfers.IsReceiving(file.Id)); // già nei trasferimenti (anche ripreso dopo un riavvio): non si richiede
+            (file, ct) => OnRemoteUpdateAsync(file, ct));
         // la password salvata non vale più: un fumetto una volta sola; la plancia, aperta, mostra il riquadro di accesso
         _net.PasswordStopped += text => { if (!_invoker.IsDisposed) _invoker.BeginInvoke(() => ShowBalloon(text, ShowPlancia, ToolTipIcon.Warning)); };
         _watcher = new NetworkWatcher(_net, ClientPaths.Names(programData), ClientConfigApplier.DefaultWorkFolder());
@@ -170,13 +147,12 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
                 ((ToolStripMenuItem)_parallelItem.DropDownItems[i]).Checked = i + VpnTransferManager.MinParallel == current;
         };
         menu.Items.AddRange([_planciaItem, _messagesItem, _transfersItem, new ToolStripSeparator(), _statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
-            _autoStartItem, _reconnectItem, _exitItem, _httpsItem, new ToolStripSeparator(), _receiveItem, _askItem, _parallelItem, new ToolStripSeparator(),
+            _autoStartItem, _reconnectItem, _exitItem, _httpsItem, new ToolStripSeparator(), _receiveItem, _parallelItem, new ToolStripSeparator(),
             _updateItem, new ToolStripSeparator(),
             new ToolStripMenuItem("Esci", null, (_, _) => ExitApp())]);
         _receiveItem.Click += (_, _) => ChooseReceiveFolder();
-        _askItem.Click += (_, _) => { if (Save(_settings with { ChiediPrimaDiSalvare = !_settings.ChiediPrimaDiSalvare })) Refresh(); };
         // la cartella in uso si legge solo quando il menu si apre (un disco di rete lento non deve pesare sul giro dei 2 secondi)
-        menu.Opening += (_, _) => _receiveItem.ToolTipText = "Adesso: " + VpnFileModel.ReceiveFolder(_settings.CartellaFileRicevuti);
+        menu.Opening += (_, _) => _receiveItem.ToolTipText = "Adesso: " + _receiver.FolderNow();
         _updateItem.Click += (_, _) => OnUpdateItem();
         _toggleItem.Click += (_, _) => ToggleConnection();
         _autoStartItem.Click += (_, _) => SetAutoStart(!_settings.AvviaConWindows);
@@ -194,7 +170,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _icon.BalloonTipClosed += (_, _) => _balloonAction = null;
         // file e testi in arrivo dagli altri dispositivi dell'account: ogni pochi secondi (anche a plancia chiusa), così
         // un testo mandato dal telefono compare quasi subito e non dopo mezzo minuto
-        _filesTimer.Tick += async (_, _) => { _net.Reload(); await _incoming.CheckAsync(); await ReplyAfterRemoteUpdateAsync(); };
+        _filesTimer.Tick += async (_, _) => { _net.Reload(); await _receiver.CheckAsync(); await ReplyAfterRemoteUpdateAsync(); };
         _filesTimer.Start();
         // occhiata alla rete ogni minuto: avvisi dei PC seguiti, nomi .vpn, come accendere i PC spenti
         _watchTimer.Tick += async (_, _) => await _watcher.TickAsync();
@@ -284,7 +260,6 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _reconnectItem.Checked = _settings.RiconnettiDaSolo;
         _exitItem.Checked = _settings.UscitaDaCasa;
         _httpsItem.Checked = _settings.SempreViaHttps;
-        _askItem.Checked = _settings.ChiediPrimaDiSalvare;
 
         bool installed = ServiceInstalled;
         var state = installed ? _control.Query(ClientPaths.ServiceName) : TunnelState.Spento;

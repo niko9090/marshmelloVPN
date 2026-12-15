@@ -123,6 +123,9 @@ public sealed class VpnTransferManager : IDisposable
         public Task Worker = Task.CompletedTask;
         public readonly Queue<(DateTime At, long Done)> Samples = new();
         public DateTime LastSample;
+        public DateTime StoppedAt;
+        /// <summary>Quante volte una ricezione ferma è ripartita da sola (<see cref="RetryStoppedReceives"/>).</summary>
+        public int AutoRetries;
     }
 
     /// <summary>Il trasferimento va fermato con questo messaggio (e, con <see cref="Remove"/>, tolto dall'elenco).</summary>
@@ -230,6 +233,7 @@ public sealed class VpnTransferManager : IDisposable
             if (t is null || t.State is not (VpnTransferState.Paused or VpnTransferState.Stopped))
                 return;
             t.Record.Paused = false;
+            t.AutoRetries = 0; // «Riprendi» dell'utente: se si ferma di nuovo, lo si dice di nuovo
             previous = t.Worker;
         }
         Save(t.Record);
@@ -409,6 +413,8 @@ public sealed class VpnTransferManager : IDisposable
 
     private void Stop(Transfer t, string message, bool remove)
     {
+        bool receive = t.Record.Kind == VpnTransferKind.Receive;
+        bool again;
         lock (_lock)
         {
             if (t.State == VpnTransferState.Cancelled || _disposed)
@@ -416,6 +422,8 @@ public sealed class VpnTransferManager : IDisposable
             t.State = VpnTransferState.Stopped;
             t.Message = message;
             t.Record.DoneBytes = t.Done;
+            t.StoppedAt = _now();
+            again = receive && t.AutoRetries > 0 && !remove;
             if (remove)
                 _list.Remove(t);
         }
@@ -423,8 +431,36 @@ public sealed class VpnTransferManager : IDisposable
             DeleteRecord(t.Record);
         else
             Save(t.Record);
-        Notify(VpnTransferText.StoppedText(t.Record, message), null);
+        // una ricezione ripartita da sola che si ferma di nuovo: il fumetto c'è già stato, l'elenco dice il motivo
+        if (!again)
+            Notify(VpnTransferText.StoppedText(t.Record, message, retrying: receive && !remove), null);
     }
+
+    /// <summary>
+    /// Le ricezioni fermate da un errore (disco, cartella, server che rifiuta) ripartono da sole, senza «Riprendi»: la
+    /// prima volta dopo <see cref="ReceiveRetryDelay"/>(0), poi con attese crescenti. Quelle in pausa restano in pausa (le
+    /// ha messe l'utente). Si chiama a ogni controllo dei file in arrivo; restituisce quante ne sono ripartite.
+    /// </summary>
+    public int RetryStoppedReceives()
+    {
+        var now = _now();
+        List<Transfer> due;
+        lock (_lock)
+        {
+            if (_disposed)
+                return 0;
+            due = _list.Where(t => t.Record.Kind == VpnTransferKind.Receive && t.State == VpnTransferState.Stopped
+                                   && !t.Record.Paused && t.Worker.IsCompleted && now - t.StoppedAt >= ReceiveRetryDelay(t.AutoRetries)).ToList();
+            foreach (var t in due)
+                t.AutoRetries++;
+        }
+        foreach (var t in due)
+            Start(t);
+        return due.Count;
+    }
+
+    /// <summary>Attesa prima di far ripartire da sola una ricezione ferma: 1 minuto, poi 2, 4, 8 e al massimo 15.</summary>
+    internal static TimeSpan ReceiveRetryDelay(int retries) => TimeSpan.FromMinutes(Math.Min(15, 1 << Math.Min(retries, 4)));
 
     private void Finish(Transfer t, string text, string? open)
     {
@@ -1137,9 +1173,6 @@ public static class VpnTransferText
     public const string Title = "Trasferimenti";
     public const string EmptyText = "Nessun trasferimento in corso.";
     public const string RedownloadText = "Il file arrivato non corrisponde: lo riscarico tutto, una volta.";
-    /// <summary>Da questa grandezza in su un file in arrivo si annuncia con un fumetto (clic: l'elenco).</summary>
-    public const long AnnounceBytes = 50L * 1024 * 1024;
-
     public const string CheckingText = "controllo che il file sia arrivato intero…";
     public const string CompletingText = "il server controlla il file arrivato (per i file grandi qualche minuto)…";
     public const string SignedOutText = "Per continuare fai l'accesso all'account.";
@@ -1203,9 +1236,6 @@ public static class VpnTransferText
     public static string StartedText(int count, string to) =>
         count == 1 ? $"Invio a {to} partito: l'avanzamento è in «Trasferimenti»." : $"{count} file in partenza per {to}: l'avanzamento è in «Trasferimenti».";
 
-    public static string ArrivingText(IncomingFile file) =>
-        $"Sta arrivando «{file.FileName}» ({VpnFileModel.FormatSize(file.Size)}) da {file.From}. Clic per vedere l'avanzamento.";
-
     /// <summary>Dopo complete il caricamento non c'è più: il destinatario l'ha già ritirato o rifiutato.</summary>
     public static string ProbablyReceivedText(string name, string peer) =>
         $"«{name}» non è più sul server: probabilmente {peer} l'ha già ricevuto.";
@@ -1220,8 +1250,14 @@ public static class VpnTransferText
     public static string CorruptText(string name) => $"File arrivato rovinato: «{name}» non è stato salvato.";
 
     /// <summary>Il fumetto di un trasferimento fermo: di che file si tratta e perché.</summary>
-    public static string StoppedText(VpnTransferRecord r, string message) =>
-        r.Kind == VpnTransferKind.Send
-            ? $"«{r.Name}» non è stato inviato a {r.PeerName}: {message}"
-            : message.Contains(r.Name, StringComparison.Ordinal) ? message : $"«{r.Name}» da {r.PeerName}: {message}";
+    /// <param name="retrying">Ricezione che ripartirà da sola (<see cref="VpnTransferManager.RetryStoppedReceives"/>).</param>
+    public static string StoppedText(VpnTransferRecord r, string message, bool retrying = false)
+    {
+        if (r.Kind == VpnTransferKind.Send)
+            return $"«{r.Name}» non è stato inviato a {r.PeerName}: {message}";
+        var text = message.Contains(r.Name, StringComparison.Ordinal) ? message : $"«{r.Name}» da {r.PeerName}: {message}";
+        return retrying ? text + " " + RetryingText : text;
+    }
+
+    public const string RetryingText = "Riprovo da solo fra poco.";
 }

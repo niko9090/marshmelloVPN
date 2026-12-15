@@ -1,0 +1,458 @@
+using System.Net;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using MarshmelloVpn.Core;
+using MarshmelloVpn.Tunnel;
+using RdpManagerVpn;
+using Xunit;
+
+namespace MarshmelloVpn.Tests;
+
+/// <summary>
+/// File ricevuti senza nessuna domanda. Un file pronto sul server si scarica da solo al primo giro del controllo
+/// dell'icona, senza plancia e senza che l'utente faccia niente. Va nella cartella delle impostazioni, altrimenti in
+/// «Download», e alla fine c'è un solo avviso «Ricevuto … da …».
+/// Server finto in-process e gestore dei trasferimenti vero; «Download» è una cartella provvisoria.
+/// </summary>
+public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
+{
+    private const int Iterations = 1000;
+    private const string User = "utente";
+    private const string Password = "frase segreta di prova";
+    private const string Pc = "PC-AZIENDA";
+    private const string Phone = "Telefono";
+    private const string MyAddress = "10.66.0.7";
+    private const int Part = 64 * 1024;
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "mvpn-ricevi-" + Guid.NewGuid().ToString("N"));
+    private readonly List<(string Text, string? Open)> _notes = []; // i fumetti dei trasferimenti
+    private readonly List<string> _otherNotes = []; // i fumetti del ricevitore (problemi fuori dai trasferimenti)
+    private readonly object _clockLock = new();
+    private DateTime _clock = new(2026, 12, 15, 16, 46, 0, DateTimeKind.Utc);
+    private FakeSyncServer _server = null!;
+    private NetworkBackend _net = null!;
+    private VpnTransferManager _transfers = null!;
+
+    private string Work => Path.Combine(_dir, "lavoro");
+    private string Downloads => Path.Combine(_dir, "Download");
+    private string SettingsPath => Path.Combine(_dir, "impostazioni.json");
+
+    public async Task InitializeAsync()
+    {
+        Directory.CreateDirectory(Work);
+        Directory.CreateDirectory(Downloads);
+        _server = await new FakeSyncServer().StartAsync();
+        _server.AddPeer(new FakeSyncServer.Peer(User, Pc, WireGuardKeys.Generate().PublicKey, MyAddress + "/32"));
+        using (var sync = new SyncService(VpnAccount.OwnStatePath(Work), Iterations))
+        {
+            await sync.RegisterAsync(_server.Url, User, Password, null);
+            await sync.SignInAsync(_server.Url, User, Password);
+        }
+        _net = new NetworkBackend(() => MyAddress, Work, Path.Combine(_dir, "appdata"), login: Login);
+        _transfers = new VpnTransferManager(_net, Path.Combine(_dir, "trasferimenti"), () => 4,
+            (text, open) => { lock (_notes) _notes.Add((text, open)); },
+            delay: (_, _) => Task.CompletedTask, now: Now, downloadPartSize: Part);
+    }
+
+    public async Task DisposeAsync()
+    {
+        _transfers.Dispose();
+        await _server.DisposeAsync();
+        try { Directory.Delete(_dir, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static async Task<string> Login(SyncState state, string password, CancellationToken ct)
+    {
+        var (auth, _) = SyncCrypto.Derive(state.Username, password, Iterations);
+        using var http = new SyncHttp(state.ServerUrl);
+        return (await http.LoginAsync(state.Username, auth, Pc, ct)).Token;
+    }
+
+    private DateTime Now()
+    {
+        lock (_clockLock)
+            return _clock;
+    }
+
+    private void Later(TimeSpan by)
+    {
+        lock (_clockLock)
+            _clock += by;
+    }
+
+    /// <summary>Il ricevitore come lo crea l'icona, con «Download» provvisoria.</summary>
+    private FileReceiver Receiver(bool system = false) =>
+        new(_net, _transfers, SettingsPath, text => { lock (_otherNotes) _otherNotes.Add(text); },
+            downloads: () => Downloads, isSystem: () => system);
+
+    private void Settings(string folder) => new ClientSettings { CartellaFileRicevuti = folder }.Save(SettingsPath);
+
+    private static byte[] Data(int length)
+    {
+        var data = new byte[length];
+        new Random(length).NextBytes(data);
+        return data;
+    }
+
+    private List<(string Text, string? Open)> Notes()
+    {
+        lock (_notes)
+            return _notes.ToList();
+    }
+
+    private static async Task UntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + Limit;
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "Tempo scaduto in attesa della condizione.");
+            await Task.Delay(10);
+        }
+    }
+
+    /// <summary>
+    /// Un giro del controllo dell'icona (ogni 5 secondi), l'unica cosa che fa partire la ricezione. Poi si aspetta la
+    /// fine: l'elenco vuoto e il fumetto.
+    /// </summary>
+    private async Task<(string Text, string? Open)> ReceiveAsync(FileReceiver receiver)
+    {
+        await receiver.CheckAsync();
+        await UntilAsync(() => Notes().Count > 0 && _transfers.Snapshot().Count == 0);
+        return Assert.Single(Notes());
+    }
+
+    // ── senza domande ──
+
+    [Fact]
+    public async Task FilePronto_SiScaricaDaSolo_NellaCartellaDelleImpostazioni_ConUnSoloAvviso()
+    {
+        var chosen = Path.Combine(_dir, "Ricevuti");
+        Directory.CreateDirectory(chosen);
+        Settings(chosen);
+        var data = Data(3 * Part + 123); // quattro pezzi, l'ultimo corto
+        _server.AddReadyFile(User, Phone, Pc, "video.mp4", data);
+        var receiver = Receiver();
+
+        var (text, open) = await ReceiveAsync(receiver);
+
+        var saved = Path.Combine(chosen, "video.mp4");
+        Assert.Equal(data, File.ReadAllBytes(saved));
+        Assert.Equal($"Ricevuto «video.mp4» da {Phone}\nSalvato in {saved}", text);
+        Assert.Equal(saved, open); // un clic sul fumetto apre la cartella col file selezionato
+        Assert.Equal([saved], Directory.GetFiles(chosen)); // niente .part lasciati
+        Assert.Empty(Directory.GetFiles(Downloads));
+        Assert.Empty(_server.Files); // ritirato: il server l'ha tolto
+        Assert.Empty(_otherNotes);
+        Assert.DoesNotContain(_server.Requests, r => r.Path.EndsWith("/reject", StringComparison.Ordinal));
+
+        await receiver.CheckAsync(); // il giro dopo: niente di nuovo, nessun altro avviso
+        Assert.Single(Notes());
+        Assert.Empty(_transfers.Snapshot());
+    }
+
+    [Theory]
+    [InlineData("vuota")]
+    [InlineData("senza impostazioni")]
+    [InlineData("disco tolto")]
+    public async Task SenzaCartellaNelleImpostazioni_VaInDownload(string settings)
+    {
+        if (settings == "vuota")
+            Settings("");
+        else if (settings == "disco tolto")
+            Settings(MissingDrive() + "Ricevuti");
+        var data = Data(Part + 7);
+        _server.AddReadyFile(User, Phone, Pc, "foto.jpg", data);
+
+        var (text, open) = await ReceiveAsync(Receiver());
+
+        var saved = Path.Combine(Downloads, "foto.jpg");
+        Assert.Equal(saved, open);
+        Assert.Equal(data, File.ReadAllBytes(saved));
+        Assert.EndsWith("Salvato in " + saved, text);
+    }
+
+    [Fact]
+    public async Task CartellaDelleImpostazioniCheNonCeAncora_SiCrea()
+    {
+        var chosen = Path.Combine(_dir, "nuova", "Ricevuti"); // il disco c'è, la cartella non ancora
+        Settings(chosen);
+        _server.AddReadyFile(User, Phone, Pc, "foto.jpg", Data(10));
+
+        var (_, open) = await ReceiveAsync(Receiver());
+
+        Assert.Equal(Path.Combine(chosen, "foto.jpg"), open);
+        Assert.Empty(Directory.GetFiles(Downloads));
+    }
+
+    /// <summary>Una lettera di disco che su questo PC non c'è (come una chiavetta tolta).</summary>
+    private static string MissingDrive()
+    {
+        var used = DriveInfo.GetDrives().Select(d => char.ToUpperInvariant(d.Name[0])).ToHashSet();
+        return Enumerable.Range('D', 23).Select(c => (char)c).Reverse().First(c => !used.Contains(c)) + @":\";
+    }
+
+    [Fact]
+    public async Task Doppione_PrendeIlNumeroDopo_SenzaSovrascrivereNiente()
+    {
+        Settings("");
+        File.WriteAllText(Path.Combine(Downloads, "video.mp4"), "primo");
+        File.WriteAllText(Path.Combine(Downloads, "video (1).mp4"), "secondo");
+        var data = Data(2 * Part);
+        _server.AddReadyFile(User, Phone, Pc, "video.mp4", data);
+
+        var (text, open) = await ReceiveAsync(Receiver());
+
+        var saved = Path.Combine(Downloads, "video (2).mp4");
+        Assert.Equal(saved, open);
+        Assert.Equal(data, File.ReadAllBytes(saved));
+        Assert.Equal("primo", File.ReadAllText(Path.Combine(Downloads, "video.mp4")));
+        Assert.Equal("secondo", File.ReadAllText(Path.Combine(Downloads, "video (1).mp4")));
+        Assert.StartsWith("Ricevuto «video.mp4» da " + Phone, text); // il nome com'era mandato; quello salvato è sotto
+        Assert.EndsWith("Salvato in " + saved, text);
+    }
+
+    [Fact]
+    public async Task ServerVecchio_LaRottaDiPrima_AncheLeiSenzaDomande()
+    {
+        _server.PartsSupported = false;
+        Settings("");
+        var data = Data(5000);
+        _server.AddReadyFile(User, Phone, Pc, "relazione.pdf", data, withSha: false);
+
+        var (text, open) = await ReceiveAsync(Receiver());
+
+        var saved = Path.Combine(Downloads, "relazione.pdf");
+        Assert.Equal(saved, open);
+        Assert.Equal(data, File.ReadAllBytes(saved));
+        Assert.StartsWith("Ricevuto «relazione.pdf» da " + Phone, text);
+        Assert.Contains(_server.Requests, r => r.Method == "POST" && r.Path.EndsWith("/accept", StringComparison.Ordinal));
+        Assert.Empty(_server.Files);
+    }
+
+    [Fact]
+    public async Task ComeSystem_NonScaricaNiente_NeppureNelSuoProfilo()
+    {
+        Settings("");
+        _server.AddReadyFile(User, Phone, Pc, "video.mp4", Data(100));
+
+        await Receiver(system: true).CheckAsync();
+
+        Assert.DoesNotContain(_server.Requests, r => r.Path.StartsWith("/v1/vpn/files", StringComparison.Ordinal));
+        Assert.Single(_server.Files); // resta sul server per l'icona dell'utente
+        Assert.Empty(_transfers.Snapshot());
+        Assert.Empty(Notes());
+    }
+
+    [Fact]
+    public async Task RicezioneFermataDaUnErrore_RiparteDaSola_SenzaRiprendi_ELoDiceUnaVoltaSola()
+    {
+        Settings("");
+        var data = Data(2 * Part + 1);
+        _server.AddReadyFile(User, Phone, Pc, "video.mp4", data);
+        _server.ContentError = (HttpStatusCode.Forbidden, "forbidden", "Accesso negato al file.");
+        var receiver = Receiver();
+        int ContentCalls() => _server.Requests.Count(r => r.Path.EndsWith("/content", StringComparison.Ordinal));
+
+        await receiver.CheckAsync();
+        await UntilAsync(() => _transfers.Snapshot() is [{ State: VpnTransferState.Stopped }]);
+        var stopped = Assert.Single(Notes());
+        Assert.Contains("Accesso negato al file.", stopped.Text);
+        Assert.EndsWith(VpnTransferText.RetryingText, stopped.Text);
+
+        // subito dopo: non riparte ancora
+        int calls = ContentCalls();
+        await receiver.CheckAsync();
+        Assert.Equal(VpnTransferState.Stopped, Assert.Single(_transfers.Snapshot()).State);
+        Assert.Equal(calls, ContentCalls());
+
+        // dopo un minuto riparte da solo; si ferma di nuovo, ma il fumetto c'è già stato
+        Later(TimeSpan.FromMinutes(1));
+        await receiver.CheckAsync();
+        await UntilAsync(() => ContentCalls() > calls && _transfers.Snapshot() is [{ State: VpnTransferState.Stopped }]);
+        Assert.Single(Notes());
+
+        // il server torna a dare il file: la volta dopo (2 minuti) arriva, con l'unico avviso di fine
+        _server.ContentError = null;
+        Later(TimeSpan.FromMinutes(1));
+        Assert.Equal(0, _transfers.RetryStoppedReceives());
+        Later(TimeSpan.FromMinutes(1));
+        await receiver.CheckAsync();
+        await UntilAsync(() => _transfers.Snapshot().Count == 0);
+
+        var saved = Path.Combine(Downloads, "video.mp4");
+        Assert.Equal(data, File.ReadAllBytes(saved));
+        Assert.Equal([stopped.Text, $"Ricevuto «video.mp4» da {Phone}\nSalvato in {saved}"], Notes().Select(n => n.Text));
+        Assert.Empty(_otherNotes);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 2)]
+    [InlineData(2, 4)]
+    [InlineData(3, 8)]
+    [InlineData(4, 15)]
+    [InlineData(30, 15)]
+    public void RicezioneFerma_AtteseCrescenti_FinoAQuindiciMinuti(int retries, int minutes) =>
+        Assert.Equal(TimeSpan.FromMinutes(minutes), VpnTransferManager.ReceiveRetryDelay(retries));
+
+    // ── nessuna finestra ──
+
+    /// <summary>
+    /// Nessun codice della ricezione apre finestre o fa domande. Si leggono le istruzioni compilate di ricevitore,
+    /// coordinatore, trasferimenti e client dei file, e del collegamento al server (le chiamate di
+    /// <see cref="IVpnFileSession"/> e l'elenco dei file in arrivo). Si seguono tutte le chiamate dentro marshmelloVPN,
+    /// lambda e metodi async compresi, e si cerca qualunque cosa di Windows Forms che apra una finestra: MessageBox,
+    /// TaskDialog, scelta di cartelle o file, ShowDialog, un Form nuovo.
+    /// </summary>
+    [Fact]
+    public void PercorsoDiRicezione_NessunaFinestraNeDomanda()
+    {
+        var roots = new[] { typeof(FileReceiver), typeof(IncomingFilesCoordinator), typeof(VpnTransferManager), typeof(VpnFileTransferClient) }
+            .SelectMany(MethodsOf)
+            .Concat(typeof(NetworkBackend).GetInterfaceMap(typeof(IVpnFileSession)).TargetMethods)
+            .Append(typeof(NetworkBackend).GetMethod(nameof(NetworkBackend.ListIncomingAsync))!);
+
+        var (windows, visited) = WindowsReachableFrom(roots);
+
+        Assert.Empty(windows);
+        Assert.True(visited > 200, $"Metodi letti: {visited}"); // la ricerca è entrata davvero nel codice
+    }
+
+    [Fact]
+    public void LaRicercaDelleFinestre_LeTrovaDavvero()
+    {
+        var (windows, _) = WindowsReachableFrom(MethodsOf(typeof(ChiedeQualcosa)));
+
+        Assert.Contains(windows, w => w.EndsWith("MessageBox.Show", StringComparison.Ordinal));
+        Assert.Contains(windows, w => w.EndsWith("Form..ctor", StringComparison.Ordinal));
+        Assert.Contains(windows, w => w.EndsWith("FolderBrowserDialog..ctor", StringComparison.Ordinal));
+        Assert.Contains(windows, w => w.EndsWith("CommonDialog.ShowDialog", StringComparison.Ordinal));
+
+        // partendo dal solo metodo che crea la lambda: la ricerca la segue e trova la domanda lì dentro
+        var (inLambda, _) = WindowsReachableFrom([typeof(ChiedeQualcosa).GetMethod(nameof(ChiedeQualcosa.Giro))!]);
+        Assert.Contains("MessageBox.Show", Assert.Single(inLambda), StringComparison.Ordinal);
+    }
+
+    /// <summary>Solo per provare la ricerca: non si chiama mai.</summary>
+    private static class ChiedeQualcosa
+    {
+        public static void Domanda() => MessageBox.Show("Accetti il file?");
+
+        public static void Finestra() => new Form().Show();
+
+        public static void Cartella()
+        {
+            using var dialog = new FolderBrowserDialog();
+            dialog.ShowDialog();
+        }
+
+        public static Action Giro() => () => MessageBox.Show("dentro una lambda");
+    }
+
+    private const BindingFlags Everything = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance
+                                            | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+    private static readonly Dictionary<short, OpCode> IlOpCodes = typeof(OpCodes)
+        .GetFields(BindingFlags.Public | BindingFlags.Static)
+        .Select(f => (OpCode)f.GetValue(null)!)
+        .GroupBy(o => o.Value)
+        .ToDictionary(g => g.Key, g => g.First());
+
+    /// <summary>Tutti i metodi e i costruttori del tipo e dei suoi tipi annidati (lambda, async, iteratori).</summary>
+    private static IEnumerable<MethodBase> MethodsOf(Type type) =>
+        type.GetMethods(Everything).Cast<MethodBase>()
+            .Concat(type.GetConstructors(Everything))
+            .Concat(type.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic).SelectMany(MethodsOf));
+
+    /// <summary>Cosa di Windows Forms apre una finestra o fa una domanda; null per tutto il resto.</summary>
+    private static string? Window(MethodBase m)
+    {
+        if (m.DeclaringType is not { } type)
+            return null;
+        if (type == typeof(MessageBox) || type == typeof(TaskDialog) || typeof(CommonDialog).IsAssignableFrom(type)
+            || (typeof(Form).IsAssignableFrom(type) && (m.IsConstructor || m.Name is "Show" or "ShowDialog"))
+            || m.Name == "ShowDialog")
+            return type.Name + "." + m.Name;
+        return null;
+    }
+
+    /// <summary>Le chiamate dal metodo, seguite dentro marshmelloVPN; restituisce le finestre trovate e i metodi letti.</summary>
+    private static (List<string> Windows, int Visited) WindowsReachableFrom(IEnumerable<MethodBase> roots)
+    {
+        var ours = new HashSet<Assembly> { typeof(VpnTransferManager).Assembly, typeof(FileReceiver).Assembly, typeof(RiceviSenzaDomandeTests).Assembly };
+        var seen = new HashSet<MethodBase>();
+        var todo = new Stack<MethodBase>(roots);
+        var windows = new List<string>();
+        while (todo.TryPop(out var method))
+        {
+            if (!seen.Add(method))
+                continue;
+            if (method.GetCustomAttribute<StateMachineAttribute>() is { } machine)
+                foreach (var m in MethodsOf(machine.StateMachineType))
+                    todo.Push(m);
+            foreach (var callee in Callees(method))
+            {
+                if (Window(callee) is { } window)
+                    windows.Add($"{method.DeclaringType?.FullName}.{method.Name} → {window}");
+                else if (ours.Contains(callee.Module.Assembly))
+                    todo.Push(Definition(callee));
+            }
+        }
+        return (windows, seen.Count);
+    }
+
+    private static MethodBase Definition(MethodBase m)
+    {
+        try
+        {
+            return m.Module.ResolveMethod(m.MetadataToken) ?? m;
+        }
+        catch (ArgumentException)
+        {
+            return m;
+        }
+    }
+
+    /// <summary>I metodi chiamati dal corpo del metodo, o presi come delegato (call, callvirt, newobj, ldftn…).</summary>
+    private static List<MethodBase> Callees(MethodBase method)
+    {
+        var found = new List<MethodBase>();
+        var il = method.GetMethodBody()?.GetILAsByteArray();
+        if (il is null)
+            return found;
+        var typeArgs = method.DeclaringType is { IsGenericType: true } t ? t.GetGenericArguments() : null;
+        var methodArgs = method is MethodInfo { IsGenericMethod: true } generic ? generic.GetGenericArguments() : null;
+        for (int i = 0; i < il.Length;)
+        {
+            bool twoBytes = il[i] == 0xFE;
+            short value = twoBytes ? unchecked((short)(0xFE00 | il[i + 1])) : il[i];
+            i += twoBytes ? 2 : 1;
+            var op = IlOpCodes[value];
+            if (op.OperandType == OperandType.InlineMethod)
+            {
+                try
+                {
+                    if (method.Module.ResolveMethod(BitConverter.ToInt32(il, i), typeArgs, methodArgs) is { } callee)
+                        found.Add(callee);
+                }
+                catch (Exception ex) when (ex is ArgumentException or TypeLoadException or FileNotFoundException
+                                               or MissingMemberException or BadImageFormatException)
+                {
+                    // un riferimento che qui non si carica: non è codice di marshmelloVPN
+                }
+            }
+            i += op.OperandType switch
+            {
+                OperandType.InlineNone => 0,
+                OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
+                OperandType.InlineVar => 2,
+                OperandType.InlineI8 or OperandType.InlineR => 8,
+                OperandType.InlineSwitch => 4 + 4 * BitConverter.ToInt32(il, i),
+                _ => 4,
+            };
+        }
+        return found;
+    }
+}

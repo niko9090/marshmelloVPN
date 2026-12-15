@@ -83,18 +83,17 @@ public class AggiornaDaLontanoTests
     }
 
     [Fact]
-    public async Task Coordinatore_IlComandoVaAlComando_NienteAvvisoNeFileSalvato()
+    public async Task Coordinatore_IlComandoVaAlComando_NienteFileSalvato()
     {
-        int commands = 0, asks = 0, accepts = 0, texts = 0;
+        int commands = 0, receives = 0, texts = 0;
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([Cmd()]),
-            (_, _) => { asks++; return Task.FromResult(new IncomingFileDecision(IncomingFileChoice.Accept, Automatic: true)); },
-            (_, _, _) => { accepts++; return Task.FromResult<string?>(""); }, (_, _) => Task.CompletedTask, _ => { },
+            () => "ricevuti", (_, _) => receives++, _ => { },
             (_, _) => { texts++; return Task.CompletedTask; },
             (_, _) => { commands++; return Task.CompletedTask; });
         await c.CheckAsync();
         await c.CheckAsync(); // già gestito: non si ripete
-        Assert.Equal((1, 0, 0, 0), (commands, asks, accepts, texts));
+        Assert.Equal((1, 0, 0), (commands, receives, texts));
     }
 
     [Fact]
@@ -103,8 +102,7 @@ public class AggiornaDaLontanoTests
         int commands = 0;
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([Cmd()]),
-            (_, _) => Task.FromResult(new IncomingFileDecision(IncomingFileChoice.Later)),
-            (_, _, _) => Task.FromResult<string?>(""), (_, _) => Task.CompletedTask, _ => { },
+            () => "ricevuti", (_, _) => { }, _ => { },
             command: (_, _) => { commands++; return commands == 1 ? throw new SyncUnreachableException("giù") : Task.CompletedTask; });
         await c.CheckAsync();
         await c.CheckAsync();
@@ -115,12 +113,11 @@ public class AggiornaDaLontanoTests
     [Fact]
     public async Task Coordinatore_SenzaGestoreDelComando_ResteUnFileNormale()
     {
-        int asks = 0;
+        int receives = 0;
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([Cmd()]),
-            (_, _) => { asks++; return Task.FromResult(new IncomingFileDecision(IncomingFileChoice.Later)); },
-            (_, _, _) => Task.FromResult<string?>(""), (_, _) => Task.CompletedTask, _ => { });
+            () => "ricevuti", (_, _) => receives++, _ => { });
         await c.CheckAsync();
-        Assert.Equal(1, asks);
+        Assert.Equal(1, receives);
     }
 }

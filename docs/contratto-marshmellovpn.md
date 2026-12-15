@@ -112,7 +112,11 @@ di quel repository. marshmelloVPN usa solo questa parte:
   fine lo SHA-256 del file si confronta con `X-File-Sha256`: uguale, il file prende il suo nome (regole di sempre per i
   doppioni) e si chiama `POST /v1/vpn/files/{id}/done`; diverso, si riscarica tutto una volta, poi «File arrivato rovinato»
   senza `done` (il file resta sul server fino alla scadenza). Senza `X-File-Sha256` (file arrivati sul server prima della
-  1.4.0) l'impronta non si calcola né si confronta. Annulla in ricezione: `POST /v1/vpn/files/{id}/reject`.
+  1.4.0) l'impronta non si calcola né si confronta. Annulla in ricezione: `POST /v1/vpn/files/{id}/reject`. Nessuna
+  domanda: ogni file dell'elenco `GET /v1/vpn/files` (l'icona lo chiede ogni 5 secondi, nella sessione dell'utente e mai
+  come SYSTEM) si scarica da solo nella cartella dei ricevuti, e alla fine c'è un solo avviso. Una ricezione fermata da
+  un errore che non si riprova (un `4xx`, il disco) riparte da sola dopo 1, 2, 4 e 8 minuti, poi ogni 15; l'avviso
+  dell'errore si dà solo la prima volta.
   Errori: rete, `5xx` (non `507`), `408`, `429` (non `too_many_files`) e `422 part_corrupt` si riprovano da soli con attese
   di 1, 2, 4… secondi fino a un minuto, senza fine finché l'utente non mette in pausa o annulla; `507 server_full`,
   `429 too_many_files` e gli altri `4xx` (`recipient_not_found`, `part_size`, `invalid_part`, `part_sha_missing`…) fermano

@@ -9,6 +9,19 @@
 - Con un server più vecchio si apre la pagina di accesso della plancia web, con utente e password. Se il server non
   risponde lo dice e non apre niente. Senza account il pulsante è spento.
 
+**File ricevuti senza nessuna domanda**
+- Un file mandato da un altro dispositivo del tuo account si scarica da solo appena è sul server, anche a plancia
+  chiusa: basta l'icona. Va nella cartella dei file ricevuti scelta nel menu dell'icona, altrimenti in «Download». Se
+  c'è già un file con lo stesso nome, il nuovo diventa «nome (1)», «nome (2)»…: non si sovrascrive niente.
+- Alla fine c'è un solo avviso di Windows, «Ricevuto «nome» da PC», con il percorso, e un clic apre la cartella col file
+  selezionato. Prima, per i file da 50 MB in su, c'era anche un avviso alla partenza.
+- Niente più domande. La voce «Chiedi prima di salvare i file in arrivo» non c'è più, e con lei la finestra Accetta /
+  Rifiuta / Più tardi. Anche con RdpManager aperto con lo stesso account i file li scarica marshmelloVPN: prima li
+  lasciava a RdpManager, che chiedeva Accetta o Rifiuta (e con RdpManager bloccato non li scaricava nessuno).
+- Se una ricezione si ferma per un errore (il server la rifiuta, il disco non scrive), riparte da sola dopo un minuto,
+  poi con attese più lunghe fino a 15 minuti: non serve più «Riprendi». L'avviso dell'errore arriva una volta sola.
+  L'elenco «Trasferimenti» serve solo a guardare, mettere in pausa e annullare.
+
 ## 2.9.0
 
 **File a pezzi: grandi quanto vuoi, con pausa e ripresa**

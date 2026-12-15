@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace MarshmelloVpn.Core;
 
-/// <summary>Un file in arrivo da un altro PC dello stesso account, in attesa di «Accetta» o «Rifiuta».</summary>
+/// <summary>Un file in arrivo da un altro dispositivo dello stesso account, pronto sul server: si scarica da solo.</summary>
 public sealed record IncomingFile(string Id, string From, string FileName, long Size, DateTimeOffset CreatedUtc);
 
 /// <summary>
@@ -202,27 +202,19 @@ public static class VpnFileModel
         };
     }
 
-    public static string Title => "File in arrivo";
-
     /// <summary>
     /// Ogni quanti secondi l'icona chiede al server se c'è qualcosa in arrivo. Fino alla 2.4.2 erano 30 (quelli dell'elenco
     /// dei PC): un testo mandato dal telefono compariva anche mezzo minuto dopo. È una richiesta piccola al server.
     /// </summary>
     public const int CheckSeconds = 5;
 
-    public static string PromptText(IncomingFile f) =>
-        $"{f.From} vuole inviarti il file «{f.FileName}» ({FormatSize(f.Size)}).";
-
     public static string SentText(string to, string fileName) => $"«{fileName}» inviato a {to}.";
 
-    public static string SavedText(string path) => $"File salvato in {path}";
-
-    /// <summary>Un file salvato da solo, senza avviso prima: si dice anche chi l'ha mandato.</summary>
-    public static string ReceivedText(IncomingFile f, string path) => $"{f.From} ti ha inviato «{f.FileName}»: salvato in {path}";
-
-    /// <summary>Salvataggio automatico rimandato perché il server non risponde (si dice una volta sola per file).</summary>
-    public static string RetryText(IncomingFile f) =>
-        $"{f.From} ti ha inviato «{f.FileName}», ma il server non risponde: riprovo da solo fra poco.";
+    /// <summary>
+    /// L'unico avviso di un file ricevuto, a scaricamento finito: chi l'ha mandato e dove è stato salvato (un clic sul
+    /// fumetto apre la cartella col file selezionato).
+    /// </summary>
+    public static string ReceivedText(IncomingFile f, string path) => $"Ricevuto «{f.FileName}» da {f.From}\nSalvato in {path}";
 
     public static string SendError(Exception ex) => ex switch
     {
@@ -325,38 +317,29 @@ internal static class KnownDownloads
     }
 }
 
-public enum IncomingFileChoice { Later, Accept, Reject }
-
 /// <summary>
-/// Risposta dell'utente all'avviso: <see cref="Folder"/> vale solo per «Accetta». <see cref="Automatic"/>: nessun avviso,
-/// il file si salva da solo (predefinito dalla 2.5.0: arriva solo dai dispositivi del proprio account); se il server non
-/// risponde si riprova al giro dopo invece di aspettare il prossimo avvio.
-/// </summary>
-public sealed record IncomingFileDecision(IncomingFileChoice Choice, string? Folder = null, bool Automatic = false);
-
-/// <summary>
-/// Controlla i file in arrivo e li presenta uno alla volta (nessuna interfaccia: la finestra dell'avviso è un delegato).
-/// Un file a cui l'utente ha chiuso l'avviso senza scegliere («Più tardi») non viene richiesto di nuovo in questa
-/// sessione; resta sul server fino a scadenza. Dalla 2.9.0 <c>accept</c> può affidare il file ai trasferimenti a pezzi
-/// e restituire null: il messaggio di fine lo dà chi lo scarica. <c>busy</c>: file già nei trasferimenti (ripresi dopo un
-/// riavvio), da non chiedere né scaricare di nuovo.
+/// Controlla i file in arrivo e li fa scaricare da soli, senza domande: non c'è più l'avviso con Accetta / Rifiuta, né la
+/// scelta della cartella o del nome. Ogni file nuovo va a <c>receive</c> (i «Trasferimenti», che alla fine
+/// danno l'unico avviso) nella cartella che <c>folder</c> dice in quel momento (impostazioni, altrimenti «Download»).
+/// Testi e comandi da un altro dispositivo vanno ai loro delegati. <c>busy</c>: file già nei trasferimenti (anche ripresi
+/// dopo un riavvio), da non scaricare di nuovo. Se la ricezione non riesce a partire (disco, cartella) lo si dice una
+/// volta sola e si riprova al giro dopo: il file è ancora sul server.
 /// </summary>
 public sealed class IncomingFilesCoordinator(
     Func<bool> signedIn,
     Func<CancellationToken, Task<IReadOnlyList<IncomingFile>>> load,
-    Func<IncomingFile, CancellationToken, Task<IncomingFileDecision>> ask,
-    Func<IncomingFile, string, CancellationToken, Task<string?>> accept,
-    Func<IncomingFile, CancellationToken, Task> reject,
+    Func<string> folder,
+    Action<IncomingFile, string> receive,
     Action<string> notify,
     Func<IncomingFile, CancellationToken, Task>? text = null,
     Func<IncomingFile, CancellationToken, Task>? command = null,
     Func<IncomingFile, bool>? busy = null)
 {
     private readonly HashSet<string> _handled = [];
-    private readonly HashSet<string> _retrying = [];
+    private readonly HashSet<string> _told = [];
     private int _running;
 
-    /// <summary>Un solo controllo alla volta: se l'avviso è ancora aperto, il giro successivo non fa nulla.</summary>
+    /// <summary>Un solo controllo alla volta: se il giro di prima non ha finito, questo non fa nulla.</summary>
     public async Task CheckAsync(CancellationToken ct = default)
     {
         if (!signedIn() || Interlocked.Exchange(ref _running, 1) == 1)
@@ -371,7 +354,7 @@ public sealed class IncomingFilesCoordinator(
             catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
                                            or HttpRequestException or IOException)
             {
-                return; // controllo in sottofondo: un server che non risponde non deve disturbare, si riprova tra 30 s
+                return; // controllo in sottofondo: un server che non risponde non deve disturbare, si riprova fra poco
             }
             foreach (var file in files)
             {
@@ -407,37 +390,15 @@ public sealed class IncomingFilesCoordinator(
                 }
                 if (busy?.Invoke(file) == true)
                     continue; // già nei trasferimenti: lo finisce chi lo sta scaricando
-                var decision = await ask(file, ct);
                 try
                 {
-                    switch (decision.Choice)
-                    {
-                        case IncomingFileChoice.Accept:
-                            var saved = await accept(file, decision.Folder ?? VpnFileModel.DefaultFolder(), ct);
-                            if (saved is not null) // null: affidato ai trasferimenti, che avvisano alla fine
-                                notify(decision.Automatic ? VpnFileModel.ReceivedText(file, saved) : VpnFileModel.SavedText(saved));
-                            break;
-                        case IncomingFileChoice.Reject:
-                            await reject(file, ct);
-                            break;
-                    }
+                    receive(file, folder());
                 }
-                catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
-                                               or HttpRequestException or IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
                 {
-                    if (decision is { Choice: IncomingFileChoice.Accept, Automatic: true } && ex is SyncUnreachableException or HttpRequestException)
-                    {
-                        // Salvataggio automatico e server che non risponde: il file è ancora sul server, si riprova da soli al
-                        // prossimo giro (pochi secondi) e lo si dice una volta sola.
-                        _handled.Remove(file.Id);
-                        if (_retrying.Add(file.Id))
-                            notify(VpnFileModel.RetryText(file));
-                    }
-                    else
-                    {
-                        // Accettazione non riuscita: si potrà riprovare al prossimo avvio (il file è ancora sul server).
+                    _handled.Remove(file.Id); // il file è ancora sul server: si riprova al giro dopo, da soli
+                    if (_told.Add(file.Id))
                         notify(VpnFileModel.ReceiveError(ex));
-                    }
                 }
             }
         }

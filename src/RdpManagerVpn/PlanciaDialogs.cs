@@ -155,50 +155,6 @@ internal sealed class SendTextForm : Form
     }
 }
 
-/// <summary>La richiesta per un file in arrivo, con i pulsanti grandi di Windows: Accetta, Rifiuta, Più tardi.</summary>
-internal static class IncomingFilePrompt
-{
-    /// <param name="folder">La cartella dei file ricevuti (impostazioni); null = «Download».</param>
-    public static IncomingFileDecision Ask(IncomingFile file, string? folder = null)
-    {
-        folder ??= VpnFileModel.DefaultFolder();
-        while (true)
-        {
-            var accept = new TaskDialogCommandLinkButton("Accetta", $"Lo salvo in {folder}");
-            var elsewhere = new TaskDialogCommandLinkButton("Accetta in un'altra cartella…", "Scegli dove salvarlo, solo per questo file");
-            var reject = new TaskDialogCommandLinkButton("Rifiuta", "Il file viene cancellato dal server");
-            var later = new TaskDialogCommandLinkButton("Più tardi", "Resta sul server: lo ritrovi al prossimo avvio");
-            var page = new TaskDialogPage
-            {
-                Caption = "marshmelloVPN",
-                Heading = VpnFileModel.Title,
-                Text = VpnFileModel.PromptText(file),
-                Icon = TaskDialogIcon.Information,
-                Buttons = { accept, elsewhere, reject, later },
-                DefaultButton = accept,
-                AllowCancel = true,
-            };
-            var answer = TaskDialog.ShowDialog(page, TaskDialogStartupLocation.CenterScreen);
-            if (answer == accept)
-                return new IncomingFileDecision(IncomingFileChoice.Accept, folder);
-            if (answer == elsewhere)
-            {
-                using var dialog = new FolderBrowserDialog
-                {
-                    Description = $"Dove salvare «{file.FileName}»",
-                    UseDescriptionForTitle = true,
-                    ShowNewFolderButton = true,
-                    SelectedPath = folder,
-                };
-                if (dialog.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedPath))
-                    return new IncomingFileDecision(IncomingFileChoice.Accept, dialog.SelectedPath);
-                continue; // scelta annullata: si torna alla domanda
-            }
-            return answer == reject ? new IncomingFileDecision(IncomingFileChoice.Reject) : new IncomingFileDecision(IncomingFileChoice.Later);
-        }
-    }
-}
-
 /// <summary>Per cosa si apre la finestra dell'account.</summary>
 internal enum AccountDialogMode { SignIn, SwitchUser, Register }
 

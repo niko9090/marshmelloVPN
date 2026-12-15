@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using MarshmelloVpn.Core;
 
 namespace RdpManagerVpn;
@@ -313,17 +312,6 @@ internal sealed class NetworkBackend : IVpnFileSession
         }, ct);
     }
 
-    public async Task RejectAsync(IncomingFile file, CancellationToken ct = default)
-    {
-        var device = await DeviceNameAsync(ct);
-        await CallAsync(async (token, c) =>
-        {
-            using var client = new VpnFileTransferClient(Account.ServerUrl, device, _handler);
-            await client.RejectAsync(token, file, c);
-            return true;
-        }, ct);
-    }
-
     /// <summary>
     /// «Accedi…», «Registrati…» e «Cambia utente…»: l'account diventa quello di marshmelloVPN (salvato con DPAPI nella cartella
     /// dell'utente). Senza account, o con lo stesso utente, è un semplice accesso (anche per rimettere a posto una password
@@ -479,26 +467,5 @@ internal sealed class NetworkBackend : IVpnFileSession
             await sync.ChangePasswordAsync(current, next, ct);
         _session = NewSession();
         _deviceName = null;
-    }
-
-    /// <summary>
-    /// I file in arrivo li presenta RdpManager se è aperto con lo stesso account (stesso PC, stesso nome nella VPN):
-    /// controllarli anche qui farebbe comparire due volte la stessa richiesta.
-    /// </summary>
-    public bool RdpManagerHandlesIncomingFiles()
-    {
-        if (Account.Source != VpnAccountSource.RdpManager)
-            return false;
-        int session = Process.GetCurrentProcess().SessionId;
-        var running = Process.GetProcessesByName("RdpManager");
-        try
-        {
-            return running.Any(p => p.SessionId == session);
-        }
-        finally
-        {
-            foreach (var p in running)
-                p.Dispose();
-        }
     }
 }

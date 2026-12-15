@@ -839,18 +839,17 @@ public sealed class FileAPezziTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Coordinatore_FileGiaNeiTrasferimenti_NonSiChiede_EAffidatoNonSiAnnunciaDueVolte()
+    public async Task Coordinatore_FileGiaNeiTrasferimenti_NonSiRiscarica_ENonSiAnnuncia()
     {
         var a = new IncomingFile("a", "PC-CASA", "a.bin", 10, DateTimeOffset.UnixEpoch);
         var b = new IncomingFile("b", "PC-CASA", "b.bin", 10, DateTimeOffset.UnixEpoch);
-        var asked = new List<string>();
+        var received = new List<string>();
         var notes = new List<string>();
         var c = new IncomingFilesCoordinator(() => true, _ => Task.FromResult<IReadOnlyList<IncomingFile>>([a, b]),
-            (f, _) => { asked.Add(f.Id); return Task.FromResult(new IncomingFileDecision(IncomingFileChoice.Accept, Inbox, Automatic: true)); },
-            (_, _, _) => Task.FromResult<string?>(null), (_, _) => Task.CompletedTask, notes.Add,
+            () => Inbox, (f, folder) => received.Add(f.Id + "@" + folder), notes.Add,
             busy: f => f.Id == "a");
         await c.CheckAsync();
-        Assert.Equal(["b"], asked);
-        Assert.Empty(notes);
+        Assert.Equal(["b@" + Inbox], received);
+        Assert.Empty(notes); // l'avviso lo dà il trasferimento, alla fine
     }
 }

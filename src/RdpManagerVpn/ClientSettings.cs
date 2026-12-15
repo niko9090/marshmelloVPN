@@ -26,15 +26,10 @@ public sealed record ClientSettings
 
     /// <summary>
     /// Cartella dove l'icona salva i file ricevuti dagli altri dispositivi («Cartella dei file ricevuti…» nel menu). Vuota
-    /// (predefinito) = «Download» dell'utente. Il servizio non la usa.
+    /// (predefinito) = «Download» dell'utente. Il servizio non la usa. I file si salvano sempre da soli, senza domande: la
+    /// voce «Chiedi prima di salvare i file in arrivo» non c'è più, e nei file delle versioni di prima si ignora.
     /// </summary>
     public string CartellaFileRicevuti { get; init; } = "";
-
-    /// <summary>
-    /// «Chiedi prima di salvare i file in arrivo»: con questa voce accesa torna l'avviso con Accetta / Rifiuta. Predefinito
-    /// spento: i file (arrivano solo dai dispositivi del proprio account) si salvano da soli nella cartella dei ricevuti.
-    /// </summary>
-    public bool ChiediPrimaDiSalvare { get; init; }
 
     /// <summary>
     /// «Pezzi in parallelo»: quanti pezzi di un file si mandano o si scaricano insieme (da 1 a 8; 0 o assente = 4). Con una
