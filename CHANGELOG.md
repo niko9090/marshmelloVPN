@@ -1,6 +1,6 @@
 # Novità di marshmelloVPN
 
-## Non pubblicata
+## 2.10.0
 
 **Amministrazione dalla plancia**
 - Nella plancia c'è il pulsante «Amministrazione», accanto ad «Aggiorna»: apre nel browser la plancia web del server
