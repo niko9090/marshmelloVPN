@@ -116,6 +116,24 @@ public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// Giri del controllo dell'icona finché <paramref name="condition"/> è vera. Una ricezione ferma riparte solo quando
+    /// il suo lavoro è finito del tutto, e il giro subito dopo lo stato «fermo» può arrivare un attimo prima: con un solo
+    /// giro la prova dipenderebbe da chi arriva primo.
+    /// </summary>
+    private static async Task CheckUntilAsync(FileReceiver receiver, Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + Limit;
+        while (true)
+        {
+            await receiver.CheckAsync();
+            if (condition())
+                return;
+            Assert.True(DateTime.UtcNow < deadline, "Tempo scaduto in attesa della condizione.");
+            await Task.Delay(10);
+        }
+    }
+
+    /// <summary>
     /// Un giro del controllo dell'icona (ogni 5 secondi), l'unica cosa che fa partire la ricezione. Poi si aspetta la
     /// fine: l'elenco vuoto e il fumetto.
     /// </summary>
@@ -258,7 +276,8 @@ public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
         var receiver = Receiver();
 
         await receiver.CheckAsync();
-        await UntilAsync(() => _transfers.Snapshot() is [{ State: VpnTransferState.Stopped }]);
+        // il fumetto arriva subito dopo lo stato «fermo» (prima si salva lo stato su disco): si aspettano tutti e due
+        await UntilAsync(() => _transfers.Snapshot() is [{ State: VpnTransferState.Stopped }] && Notes().Count > 0);
         var stopped = Assert.Single(Notes());
         Assert.Contains("Accesso negato al file.", stopped.Text);
         Assert.EndsWith(VpnTransferText.RetryingText, stopped.Text);
@@ -271,8 +290,8 @@ public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
 
         // dopo un minuto riparte da solo; si ferma di nuovo, ma il fumetto c'è già stato
         Later(TimeSpan.FromMinutes(1));
-        await receiver.CheckAsync();
-        await UntilAsync(() => ContentCalls() > calls && _transfers.Snapshot() is [{ State: VpnTransferState.Stopped }]);
+        await CheckUntilAsync(receiver, () => ContentCalls() > calls);
+        await UntilAsync(() => _transfers.Snapshot() is [{ State: VpnTransferState.Stopped }]);
         Assert.Single(Notes());
 
         // il server torna a dare il file: la volta dopo (2 minuti) arriva, con l'unico avviso di fine
@@ -280,8 +299,8 @@ public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
         Later(TimeSpan.FromMinutes(1));
         Assert.Equal(0, _transfers.RetryStoppedReceives());
         Later(TimeSpan.FromMinutes(1));
-        await receiver.CheckAsync();
-        await UntilAsync(() => _transfers.Snapshot().Count == 0);
+        await CheckUntilAsync(receiver, () => _transfers.Snapshot() is not [{ State: VpnTransferState.Stopped }]);
+        await UntilAsync(() => _transfers.Snapshot().Count == 0 && Notes().Count == 2); // il fumetto viene dopo la rimozione
 
         var saved = Path.Combine(Downloads, "video.mp4");
         Assert.Equal(data, File.ReadAllBytes(saved));
@@ -374,7 +393,9 @@ public sealed class RiceviSenzaDomandeTests : IAsyncLifetime
     public async Task InPausa_IlLucchettoELibero_EAllaRipresaSiAspettaChiLHaPreso()
     {
         Settings("");
-        var data = Data(4 * Part);
+        // dieci pezzi, 4 alla volta: il server trattiene le parti chieste dopo la prima arrivata. Con solo 4 pezzi le 4
+        // richieste potevano partire tutte prima che ne finisse una, e allora non se ne tratteneva nessuna
+        var data = Data(10 * Part);
         var f = _server.AddReadyFile(User, Phone, Pc, "video.mp4", data);
         _server.HoldRangesAfter(1);
         await Receiver().CheckAsync();
