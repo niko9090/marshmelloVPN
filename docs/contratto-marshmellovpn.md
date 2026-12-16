@@ -55,13 +55,21 @@ di quel repository. marshmelloVPN usa solo questa parte:
   con il motivo nel registro) e la ricerca si rifà in sottofondo ogni 5 minuti senza spegnere il tunnel: trovato
   l'indirizzo, si riaccende con l'uscita. Senza indirizzo il ponte va comunque al nome. Uscita da casa senza handshake:
   i 45 s che la sospendono (per 5 minuti) si contano dalla sua accensione, non dall'inizio di ogni tentativo; si azzerano
-  solo quando l'uscita cambia o arriva un handshake. Cambio di rete: se la rete del PC non ha nessun indirizzo IPv4 e
+  solo quando l'uscita cambia o arriva un handshake. Uscita da casa con un server che non fa uscire il traffico
+  (Internet non risponde passando dal server, dopo 3 prove): si spegne e si riprova dopo 30 minuti e subito a ogni cambio
+  di rete, come la pausa di 5 minuti (dalla 2.10.2; prima restava spenta finché non si toglieva e rimetteva la spunta).
+  Cambio di rete: se la rete del PC non ha nessun indirizzo IPv4 e
   nessun gateway IPv4 in comune con quella dell'accensione, oppure il PC è passato dentro o fuori la rete del server, e la
   stessa rete nuova dura 6 s, il servizio riaccende dal primo modo, in qualunque modo sia (anche in UDP), al più una volta
   ogni 60 s; una scheda in più o in meno non conta, e una lettura delle schede che fallisce vale come l'ultima rete letta.
   Relay «conosciuto» senza «sempre via HTTPS»: dopo 15 minuti una sola riprova dal primo modo (se l'UDP non risponde si
   torna al relay; la prossima riprova solo dopo un cambio di rete o un riavvio del servizio). Un giro completo dei modi
-  senza handshake: il tentativo dopo dura 2 minuti in più. Codice: `src/MarshmelloVpn.Core/VpnRelay.cs`,
+  senza handshake: il tentativo dopo dura 2 minuti in più. Dalla 2.10.2 il giro dei modi, la riaccensione quando il
+  tunnel cade e la nuova prova quando l'accensione fallisce valgono sempre: «Riconnetti da solo» non c'è più (il valore
+  `RiconnettiDaSolo` dei file di prima si ignora) e il servizio non si ferma mai da solo. Le attese e i tempi massimi
+  del servizio e dell'icona contano su un orologio che non torna indietro (il contatore del sistema): l'ora di Windows
+  spostata indietro non ferma i nuovi tentativi. L'età dell'handshake si conta con l'ora di Windows; un handshake più di
+  un minuto «nel futuro» (ora di Windows tornata indietro) vale come vecchio. Codice: `src/MarshmelloVpn.Core/VpnRelay.cs`,
   `VpnRelayBridge.cs`, `VpnRelayRoute.cs` e `src/RdpManagerVpn/ClientSupervisor.cs`.
 - **Il nome del server** (dopo la 2.10.0; regola uguale ad Android): il servizio lo risolve all'accensione, col tunnel
   spento, quindi sulla rete vera e mai nel tunnel (nemmeno con l'uscita da casa), e a WireGuard passa l'endpoint con
@@ -76,8 +84,8 @@ di quel repository. marshmelloVPN usa solo questa parte:
   (pubblico, LAN, relay) si cercano insieme: l'accensione non ferma il servizio più di 7 s in tutto, così anche la
   richiesta di arresto aspetta al più questo. Una riga nel registro con la fonte («rete»,
   «DNS-over-HTTPS» o «IP salvato») quando indirizzo o fonte cambiano. Se non c'è niente: col relay si passa subito al
-  relay (che va al proxy, se c'è, o al nome); senza, la VPN non si spegne (nemmeno senza «Riconnetti da
-  solo»): `stato.txt` dice `servernontrovato=1`, l'icona «Non trovo il server, riprovo…», e si riprova ogni 30 s e
+  relay (che va al proxy, se c'è, o al nome); senza, la VPN non si spegne: `stato.txt` dice `servernontrovato=1`,
+  l'icona «Non trovo il server, riprovo…», e si riprova ogni 30 s e
   subito a ogni cambio di rete. Per il relay vale lo stesso: se la rete non risolve il suo nome (connessione diretta,
   senza proxy) il ponte va all'IP del DNS-over-HTTPS o a quello salvato. Codice: `src/MarshmelloVpn.Core/VpnServerResolver.cs`
   e `src/RdpManagerVpn/ClientSupervisor.cs`.
@@ -89,7 +97,7 @@ di quel repository. marshmelloVPN usa solo questa parte:
   (cifrato per l'utente); chiave pubblica e indirizzo li legge da `profilo-pubblico.txt` (sezione 3), scritto dal
   servizio: la chiave privata non esce mai da `vpn.conf`. Esiti:
   - `200`/`201` con un altro `address`: l'icona lo scrive in `indirizzo-nuovo.txt` (sezione 3); il servizio riscrive la
-    sola riga `Address` di `vpn.conf` e riaccende il tunnel (anche senza «Riconnetti da solo»). Indirizzi accettati: `/32`,
+    sola riga `Address` di `vpn.conf` e riaccende il tunnel. Indirizzi accettati: `/32`,
     nella stessa `/24` di quello attuale, ultimo numero da 2 a 254;
   - solo un altro `name`: si salva (in `%LOCALAPPDATA%\RdpManagerVPN\riconferma.json`, il segno «PC dell'account» con
     chiave pubblica, server, utente e nome, e nel profilo dell'utente `vpn.json`) senza toccare il tunnel;
@@ -114,6 +122,20 @@ di quel repository. marshmelloVPN usa solo questa parte:
   server DNS raggiungibili solo dal tunnel. Le righe vanno in
   `servizio.log` con il prefisso `Icona:`. Codice: `src/MarshmelloVpn.Core/VpnReconfirm.cs`,
   `src/RdpManagerVpn/VpnReconfirmer.cs` (icona) e `ProfileAddressUpdater.cs` (servizio).
+
+  **Il controllo dell'elenco** (dalla 2.10.2): con la riconferma, un minuto dopo l'avvio dell'icona e poi ogni 15 minuti,
+  l'icona legge i PC dell'account con `GET /v1/vpn/devices` (token `Bearer`; risposta: un elenco di
+  `{"name","address","publicKey","createdUtc"}`, di cui conta solo `publicKey`) e guarda se la chiave pubblica di
+  `profilo-pubblico.txt` c'è ancora. Si fa solo dopo che è arrivato l'elenco di tutti i PC (`GET /v1/vpn/overview`), e
+  mai per un PC messo a mano in `wg0.conf`. Se la chiave manca e il PC è dell'account (stesse regole della riconferma),
+  una riga nel registro e la riconferma parte subito, senza aspettare il suo giro. Il controllo si fa subito anche quando
+  in `stato.txt` compare `nonaccettato=1` (sotto). Se il servizio dice `nonaccettato=1` e la riconferma non può
+  rimettere il PC (nessun account, password salvata che non vale più, PC che non risulta dell'account), l'icona mostra
+  una volta sola «Questo PC non è più nella rete: accedi di nuovo per rimetterlo», con il pulsante «Accedi…» che apre la
+  plancia sull'accesso; torna a poterlo mostrare solo dopo che la VPN ha funzionato di nuovo. Errori del server o della
+  rete: una riga nel registro (non ripetuta) e si riprova al giro dopo. Il servizio da solo non chiede niente al server:
+  senza icona non ci sono controlli. Codice: `src/RdpManagerVpn/VpnReconfirmer.cs`, `NetworkBackend.cs`,
+  `src/MarshmelloVpn.Core/VpnDashboardClient.cs`.
 - **File a pezzi** (dalla 2.9.0, per rdpm-sync 1.4.0). Invio: `POST /v1/vpn/files/uploads` `{"to","name","size"}` →
   `201 {"id","partSize","parts"}`, poi i pezzi con `PUT /v1/vpn/files/uploads/{id}/parts/{n}` (corpo: i byte del pezzo;
   intestazione `X-Part-Sha256`: SHA-256 del pezzo in esadecimale minuscolo; risposta `204`), 4 alla volta (da 1 a 8:
@@ -217,7 +239,8 @@ Questi nomi non cambiano dalla 1.x (quando il client stava nel repository RdpMan
 | Programma | `RdpManagerVpn.exe` nella cartella d'installazione (`{autopf}\RdpManager VPN`, di solito `C:\Program Files\RdpManager VPN`) |
 | Chiave di disinstallazione | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{3B1E6C52-8A4D-4F0B-9D27-5C61A7E0F4B9}_is1` (vista a 64 bit), con `InstallLocation` (cartella, con la barra finale) e `DisplayVersion` (per esempio `2.0.0`) |
 | Profilo del tunnel | `%ProgramData%\RdpManagerVPN\vpn.conf`, leggibile **solo** da SYSTEM e amministratori (contiene la chiave privata). Formato .conf di WireGuard; nella sezione `[Peer]` anche le chiavi facoltative `LanEndpoint` (IP:porta del server nella sua LAN) e `Relay` (`wss://…` del collegamento via HTTPS; se manca o non è valido: `wss://<host dell'endpoint>:8443/v1/vpn/relay`. Un `Relay` sbagliato non rende mai invalido il profilo: si ignora, con un avviso nel registro del servizio). Dalla 2.8.0 il servizio può riscriverne la sola riga `Address` (riconferma, sezione 1) |
-| Impostazioni | `%ProgramData%\RdpManagerVPN\impostazioni.json` (`AvviaConWindows`, `RiconnettiDaSolo`, `UscitaDaCasa`, `SempreViaHttps`: «Collegamento sempre via HTTPS» invece di automatico; dalla 2.9.0 `PezziInParallelo`: da 1 a 8, predefinito 4) |
+| Impostazioni | `%ProgramData%\RdpManagerVPN\impostazioni.json` (`AvviaConWindows`, `UscitaDaCasa`, `SempreViaHttps`: «Collegamento sempre via HTTPS» invece di automatico; dalla 2.9.0 `PezziInParallelo`: da 1 a 8, predefinito 4). `RiconnettiDaSolo`, nei file di prima della 2.10.2, si ignora senza errori e sparisce al primo salvataggio |
+| Segno «acceso dall'utente» | `%ProgramData%\RdpManagerVPN\acceso-dall-utente.txt` (dalla 2.10.2): righe `avvio-windows=<ora UTC di partenza di Windows, ISO 8601>`, `da-avvio-ms=<millisecondi dall'avvio>` e, se si legge, `numero-avvio=<BootId>`. Lo scrive il servizio quando parte con `--manuale` («Connetti») e lo toglie quando lo si ferma (STOP: «Disconnetti», l'installazione, `sc stop`) o si spegne Windows; permessi come `profilo-pubblico.txt`, e vale solo se lo possono scrivere soltanto SYSTEM e amministratori. All'avvio del servizio senza `--manuale` (aggiornamento, riavvio dopo un errore) un segno dello stesso avvio di Windows vale come `--manuale`: la VPN torna accesa anche con «Avvia con Windows» spento. Stesso avvio: tempo dall'avvio non minore di quello scritto e stesso `numero-avvio` (se c'è in tutti e due), altrimenti ora di partenza entro 30 s. Dopo il riavvio del PC si cancella e conta di nuovo «Avvia con Windows» |
 | Trasferimenti di file | `%LOCALAPPDATA%\RdpManagerVPN\trasferimenti\<id>.json` (dalla 2.9.0, per utente): un file per ogni trasferimento a metà. Invio: percorso, grandezza e data del file e id del caricamento sul server; ricezione: id del file, cartella e file parziale. Anche se è in pausa (dopo un riavvio resta in pausa; gli altri ripartono da soli). Si cancella alla fine o con «Annulla». In ricezione, accanto al file parziale `<nome>.part`, c'è `<nome>.part.stato.json` con i pezzi già arrivati e l'impronta attesa |
 | Indirizzo del server nella sua rete | `%ProgramData%\RdpManagerVPN\endpoint-lan.txt`: una riga `IP:porta` (IPv4), quella che il server pubblica adesso in `lanEndpoint`. Lo scrive l'icona quando legge l'elenco dei PC (solo se cambia; lo toglie se il server non lo pubblica più) e lo legge il servizio: vale al posto del `LanEndpoint` di `vpn.conf`, che non si riscrive. Se cambia mentre il tunnel è acceso e il PC è nella rete del server, il servizio riaccende il tunnel con l'indirizzo nuovo. Assente, illeggibile o non valido: vale `vpn.conf`. Un valore sbagliato non è un rischio: WireGuard riconosce il server dalla chiave, e se lì non risponde nessuno dopo 20 secondi si passa all'endpoint pubblico |
 | Parte pubblica del profilo | `%ProgramData%\RdpManagerVPN\profilo-pubblico.txt` (dalla 2.8.0): due righe `chiave=<chiave pubblica>` e `indirizzo=<Address>` del profilo acceso. Lo scrive il servizio (file temporaneo e poi al suo posto) con permessi propri: SYSTEM e amministratori tutto, gli utenti solo lettura; si riscrive quando cambia e la prima volta dopo l'avvio del servizio. Vale il profilo del tunnel acceso; col tunnel spento, o che non parte, quello di `vpn.conf` (riletto al più ogni 30 s). L'icona lo usa per la riconferma solo se proprietario e permessi di scrittura sono soltanto di SYSTEM e amministratori (la cartella lascia modificare gli utenti): altrimenti non riconferma |
@@ -242,6 +265,7 @@ Righe `chiave=valore`, una per riga, separate da `\n`:
 | `avviato` | quando il servizio ha acceso il tunnel, FILETIME UTC (può mancare nei file delle versioni vecchie) |
 | `viahttps` | `1` quando il tunnel passa dal collegamento via HTTPS; manca altrimenti (e nei file delle versioni vecchie) |
 | `servernontrovato` | `1` (dopo la 2.10.0) quando il tunnel è spento perché il nome del server non si risolve in nessun modo e il servizio riprova da solo (con `handshake=0`); manca altrimenti |
+| `nonaccettato` | `1` (dalla 2.10.2) dopo un tentativo col relay finito senza handshake mentre il collegamento via HTTPS era aperto: il server risponde ma WireGuard non accetta questo PC (di solito tolto dalla rete). Una riga nel registro del servizio; resta fino al prossimo handshake. Manca altrimenti |
 
 Esempio: [`tests/fixtures/esempio-stato.txt`](../tests/fixtures/esempio-stato.txt). Lettura consigliata: collegata se il
 servizio è in esecuzione, `handshake` ≠ 0 e più recente di 5 minuti (WireGuard rinnova l'handshake circa ogni 2 minuti con
@@ -302,3 +326,15 @@ gira non conta), nessun fumetto e nessuna finestra se non riesce. Una richiesta 
 dal suo eseguibile) o se la richiesta non viene letta, resta il percorso di prima: fumetto «È disponibile…» e installer
 avviato come amministratore (UAC). Codice: `src/RdpManagerVpn/LocalUpdate.cs` (regole e lettura dei file del servizio),
 `ServiceUpdater.cs` (servizio), `TrayApp.cs`.
+
+**Il servizio durante l'installazione (dalla 2.10.2).** Prima di sostituire i file l'installer guarda se
+`RdpManagerVpnClient` è acceso, lo ferma con `sc stop` e aspetta che risulti davvero fermo (`STOPPED`), al più 90
+secondi; se non si ferma, l'installazione si annulla senza toccare niente (il servizio non si uccide mai: Windows lo
+riavvierebbe mentre i file cambiano). Poi chiude le icone solo nelle sessioni degli utenti (`taskkill /F /FI "SESSION ne 0"`).
+Alla fine `--installa-servizio` riavvia il servizio, con `--manuale` se prima era acceso (così il segno «acceso
+dall'utente» resta); un comando `sc` che non riesce va in `servizio.log` (prefisso `Installazione:`) e il servizio si
+avvia lo stesso. Se l'installazione non arriva in fondo (annullata, errore, file che non si scrivono), l'installer
+rimette il servizio come era: lo riavvia con `--manuale` se l'aveva fermato, scrive in `riapri-icone.txt` la richiesta
+`ripristino` (riga 1 l'istante UTC, riga 2 `ripristino`) così il servizio riapre l'icona in tutte le sessioni con
+`--riapri` (nessuna finestra, nessun fumetto), e la riapre subito anche nella sessione di chi installa. Codice:
+`installer/servizio.iss`, `installer/RdpManagerVpn.iss`, `src/RdpManagerVpn/Program.cs`, `ServiceUpdater.cs`.

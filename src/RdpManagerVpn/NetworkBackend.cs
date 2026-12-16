@@ -120,6 +120,17 @@ internal sealed class NetworkBackend : IVpnFileSession
     }
 
     /// <summary>
+    /// Le chiavi pubbliche dei PC dell'account (<c>GET v1/vpn/devices</c>), per il controllo della riconferma
+    /// (<see cref="VpnReconfirmer"/>): la chiave di questo PC c'è ancora? Token scaduto: un nuovo accesso e un solo nuovo tentativo.
+    /// </summary>
+    public Task<IReadOnlyList<string>> AccountKeysAsync(CancellationToken ct = default)
+        => CallAsync(async (token, c) =>
+        {
+            using var client = new VpnDashboardClient(Account.ServerUrl, _handler);
+            return await client.GetAccountKeysAsync(token, c);
+        }, ct);
+
+    /// <summary>
     /// La riconferma (<see cref="VpnReconfirmer"/>): richiede al server il profilo di questo PC (<c>POST v1/vpn/devices</c>)
     /// con nome, chiave pubblica e indirizzo di adesso. Token scaduto: un nuovo accesso e un solo nuovo tentativo.
     /// </summary>

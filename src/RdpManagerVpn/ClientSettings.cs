@@ -2,14 +2,15 @@ using System.Text.Json;
 
 namespace RdpManagerVpn;
 
-/// <summary>Impostazioni minime del client, salvate in un json semplice (impostazioni.json).</summary>
+/// <summary>
+/// Impostazioni minime del client, salvate in un json semplice (impostazioni.json). «Riconnetti da solo»
+/// (<c>RiconnettiDaSolo</c>) non c'è più dalla 2.10.2: il servizio riprova sempre, e nei file delle versioni di prima il
+/// valore si ignora (anche false), senza errori; al primo salvataggio sparisce dal file.
+/// </summary>
 public sealed record ClientSettings
 {
     /// <summary>Il tunnel si accende da solo all'avvio di Windows e l'icona parte all'accesso.</summary>
     public bool AvviaConWindows { get; init; } = true;
-
-    /// <summary>Se il tunnel cade (o il server non risponde più) il servizio lo ricrea da solo.</summary>
-    public bool RiconnettiDaSolo { get; init; } = true;
 
     /// <summary>
     /// «Uscita da casa»: tutto il traffico verso Internet passa dal tunnel ed esce dalla rete del server. Se il server non

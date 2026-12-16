@@ -111,6 +111,8 @@ public sealed class RiconfermaTests : IAsyncLifetime
         public bool TunnelUp = true;
         public bool ServerAnswers = true;  // il server riconosce la chiave: handshake
         public bool DriverWorks = true;    // il tunnel si accende
+        public bool Refused;               // lo stato del servizio: il relay passa ma il server non accetta il PC (nonaccettato=1)
+        public int Told;                   // quante volte l'icona ha mostrato «Questo PC non è più nella rete»
         public ClientSupervisor Service = null!;
         public ProfileAddressUpdater Files = null!;
         public NetworkBackend Net = null!;
@@ -136,7 +138,7 @@ public sealed class RiconfermaTests : IAsyncLifetime
         }
     }
 
-    private async Task<Rig> StartAsync(string address = "10.66.0.2/32", bool signIn = true, bool vpnJson = true)
+    private async Task<Rig> StartAsync(string address = "10.66.0.2/32", bool signIn = true, bool vpnJson = true, bool check = false)
     {
         _server.AddPeer(new FakeSyncServer.Peer(User, Pc, _keys.PublicKey, address));
         if (signIn)
@@ -158,7 +160,8 @@ public sealed class RiconfermaTests : IAsyncLifetime
         rig.Tray = new VpnReconfirmer(() => rig.Now,
             () => File.Exists(PublicPath) ? VpnPcIdentity.Parse(File.ReadAllText(PublicPath)) : null,
             () => rig.Net.Account.SignedIn && !rig.Net.IsStopped ? rig.Net.Account : null,
-            () => rig.TunnelUp, rig.Net.RequestDeviceAsync, Work, ChangePath, rig.TrayLog.Add);
+            () => rig.TunnelUp, rig.Net.RequestDeviceAsync, Work, ChangePath, rig.TrayLog.Add,
+            accountKeys: check ? rig.Net.AccountKeysAsync : null, notAccepted: () => rig.Refused, notInNetwork: () => rig.Told++);
         rig.Net.DevicesLoaded += rig.Tray.ObserveDevices;
         rig.ServiceTick(); // il servizio accende il tunnel e pubblica la parte pubblica del profilo
         if (signIn)
@@ -411,6 +414,141 @@ public sealed class RiconfermaTests : IAsyncLifetime
         await rig.RunAsync(TimeSpan.FromMinutes(15)); // e poi ogni 15 minuti, sempre senza handshake
         Assert.Equal(2, _server.DeviceRequests.Count);
         Assert.Empty(rig.TrayLog);
+    }
+
+    // ── il controllo dell'elenco (2.10.2) ──
+
+    private const string Missing = "Questo PC non è più nell'elenco dei PC dell'account (tolto dal server): lo rimetto subito con la riconferma.";
+
+    private int KeyChecks => _server.Requests.Count(r => r.Method == "GET" && r.Path == "/v1/vpn/devices");
+
+    [Fact]
+    public async Task Controllo_AllAvvio_LaChiaveMancaDallElenco_LoDiceELoRimette()
+    {
+        var rig = await StartAsync(check: true);
+        _server.Remove(Pc);
+
+        await rig.RunAsync(TimeSpan.FromSeconds(62));
+
+        Assert.Equal(1, KeyChecks);
+        Assert.Contains(Missing, rig.TrayLog);
+        Assert.Equal(201, Assert.Single(_server.DeviceRequests).Status);
+        Assert.Equal("10.66.0.2/32", Assert.Single(_server.Peers).Address);
+        Assert.Equal(0, rig.Told);
+    }
+
+    [Fact]
+    public async Task Controllo_IlServizioDiceCheIlServerNonAccetta_SiGuardaSubito_ELaRiconfermaParteSubito()
+    {
+        var rig = await StartAsync(check: true);
+        await rig.RunAsync(TimeSpan.FromSeconds(62)); // il primo giro: la chiave c'è
+        Assert.Equal(1, KeyChecks);
+        Assert.Single(_server.DeviceRequests);
+        Assert.Empty(rig.TrayLog);
+
+        await rig.RunAsync(TimeSpan.FromMinutes(4));
+        _server.Remove(Pc);                            // tolto dalla plancia fra due giri
+        rig.ServerAnswers = false;
+        rig.TunnelUp = false;
+        rig.Refused = true;                            // il servizio: il relay passa ma il server non accetta il PC
+        await rig.RunAsync(TimeSpan.FromSeconds(4));
+
+        Assert.Equal(2, KeyChecks);                    // subito, non fra 10 minuti
+        Assert.Equal(2, _server.DeviceRequests.Count);
+        Assert.Equal(201, _server.DeviceRequests[^1].Status);
+        Assert.Equal("10.66.0.2/32", Assert.Single(_server.Peers).Address);
+        Assert.Contains(Missing, rig.TrayLog);
+        Assert.Equal(0, rig.Told);
+
+        await rig.RunAsync(TimeSpan.FromMinutes(5));   // lo stato resta lo stesso: niente altri controlli fuori tempo
+        Assert.Equal(2, KeyChecks);
+    }
+
+    [Fact]
+    public async Task Controllo_LaChiaveC_e_NonCambiaNiente_EPoiOgniQuindiciMinuti()
+    {
+        var rig = await StartAsync(check: true);
+        await rig.RunAsync(TimeSpan.FromMinutes(32));
+        Assert.Equal(3, KeyChecks); // 1, 16 e 31 minuti
+        Assert.Empty(rig.TrayLog);
+        Assert.Equal(0, rig.Told);
+    }
+
+    [Fact]
+    public async Task Controllo_SenzaAccount_ColServerCheNonAccetta_UnAvvisoSolo_ESenzaRichieste()
+    {
+        var rig = await StartAsync(signIn: false, check: true); // vpn.json dalla registrazione: il PC viene da un account
+        _server.Remove(Pc);
+        rig.ServerAnswers = false;
+        rig.TunnelUp = false;
+        await rig.RunAsync(TimeSpan.FromMinutes(2));
+        Assert.Equal(0, rig.Told); // la VPN che non va da sola non basta: può essere la rete
+
+        rig.Refused = true;
+        await rig.RunAsync(TimeSpan.FromMinutes(40));
+        Assert.Equal(1, rig.Told); // una volta sola
+        Assert.Single(rig.TrayLog, l => l == "Il server non accetta più questo PC e senza account non posso rimetterlo con la riconferma. Chiedo di accedere di nuovo.");
+        Assert.DoesNotContain(_server.Requests, r => r.Path.StartsWith("/v1/vpn", StringComparison.Ordinal));
+
+        rig.Refused = false;       // la VPN torna (per esempio il PC rimesso da un altro PC dell'account)…
+        rig.TunnelUp = true;
+        await rig.RunAsync(TimeSpan.FromSeconds(4));
+        rig.TunnelUp = false;      // …e poi il server non lo accetta di nuovo: l'avviso torna
+        rig.Refused = true;
+        await rig.RunAsync(TimeSpan.FromSeconds(4));
+        Assert.Equal(2, rig.Told);
+    }
+
+    [Fact]
+    public async Task Controllo_PasswordCambiata_ColServerCheNonAccetta_UnAvvisoSolo()
+    {
+        var now = T0;
+        var told = 0;
+        var refused = false;
+        var log = new List<string>();
+        var identity = new VpnPcIdentity(_keys.PublicKey, "10.66.0.2/32");
+        var account = new VpnAccount(VpnAccountSource.Own, new SyncState { ServerUrl = "https://server.example.com:8443", Username = User });
+        var r = new VpnReconfirmer(() => now, () => identity, () => account, () => false,
+            (_, _, _, _) => throw new PasswordChangedException(PasswordChangedException.OwnMessage), Work, ChangePath, log.Add,
+            accountKeys: _ => throw new PasswordChangedException(PasswordChangedException.OwnMessage),
+            notAccepted: () => refused, notInNetwork: () => told++);
+        r.ObserveDevices([new VpnDashboardDevice("PC-ALTRO", "10.66.0.9", true, null, "dev-1", User)]);
+
+        for (; now - T0 < TimeSpan.FromMinutes(2); now += TimeSpan.FromSeconds(2))
+            await r.TickAsync();
+        Assert.Equal(0, told); // la password non vale più, ma niente dice che il PC sia fuori
+        Assert.Contains("Controllo dell'elenco dei PC sospeso: " + PasswordChangedException.OwnMessage, log);
+
+        refused = true;
+        for (; now - T0 < TimeSpan.FromMinutes(40); now += TimeSpan.FromSeconds(2))
+            await r.TickAsync();
+        Assert.Equal(1, told);
+        Assert.Single(log, l => l.EndsWith("Chiedo di accedere di nuovo.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Controllo_PcMessoAManoNelServer_NonSiControlla_ENessunAvviso()
+    {
+        var rig = await StartAsync(check: true);
+        _server.Remove(Pc);
+        _server.AddManualPeer(Pc, _keys.PublicKey, "10.66.0.2/32");
+        await rig.Net.GetDevicesAsync();
+        rig.Refused = true;
+        await rig.RunAsync(TimeSpan.FromMinutes(20));
+        Assert.Empty(_server.DeviceRequests);
+        Assert.DoesNotContain(Missing, rig.TrayLog);
+        Assert.Equal(0, rig.Told);
+    }
+
+    [Fact]
+    public async Task Controllo_LElencoNonEArrivato_NessunaRichiestaOgniDieciSecondi()
+    {
+        // senza l'elenco di tutti i PC non si sa se il PC è messo a mano: il controllo aspetta, senza chiedere al server
+        var rig = await StartAsync(signIn: false, check: true);
+        await SignInAsync();
+        rig.Net.Reload(); // «Accedi…» fatto, ma l'occhiata all'elenco dei PC non ancora
+        await rig.RunAsync(TimeSpan.FromMinutes(5));
+        Assert.Equal(0, KeyChecks);
     }
 
     [Fact]

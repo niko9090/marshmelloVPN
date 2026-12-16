@@ -27,11 +27,34 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
     public bool ServerNotFound { get; init; }
 
     /// <summary>
+    /// Il server risponde via HTTPS (il collegamento di riserva è aperto) ma WireGuard non accetta questo PC: nessun
+    /// handshake per tutto un tentativo. Di solito vuol dire che il PC è stato tolto dalla rete (lo rimette la riconferma
+    /// dell'icona). Falso anche nei file delle versioni vecchie; torna falso al primo handshake.
+    /// </summary>
+    public bool NotAccepted { get; init; }
+
+    /// <summary>Oltre questo anticipo un handshake «nel futuro» vale come vecchio (vedi <see cref="HandshakeAge"/>).</summary>
+    public static readonly TimeSpan FutureTolerance = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// Da quanto c'è stato l'handshake <paramref name="handshakeUtc"/> (l'ora di Windows scritta dal driver) secondo l'ora di
+    /// Windows di adesso. Un handshake «nel futuro» di più di <see cref="FutureTolerance"/> vuol dire che l'orologio è
+    /// tornato indietro dopo l'handshake: non si sa quanto è vecchio, quindi vale come vecchio (<see cref="TimeSpan.MaxValue"/>)
+    /// e il tunnel si ricontrolla invece di restare «Connesso» per ore. Nel margine vale zero.
+    /// </summary>
+    public static TimeSpan HandshakeAge(DateTime handshakeUtc, DateTime nowUtc)
+    {
+        var age = nowUtc - handshakeUtc;
+        return age >= TimeSpan.Zero ? age : -age <= FutureTolerance ? TimeSpan.Zero : TimeSpan.MaxValue;
+    }
+
+    /// <summary>
     /// Tunnel acceso ma il server non ha mai risposto: nessun handshake da più di <paramref name="grace"/> dall'accensione,
-    /// oppure l'ultimo è più vecchio di <paramref name="staleAfter"/>. In questo caso il desktop remoto non può funzionare.
+    /// oppure l'ultimo è più vecchio di <paramref name="staleAfter"/> (o «nel futuro», vedi <see cref="HandshakeAge"/>). In
+    /// questo caso il desktop remoto non può funzionare.
     /// </summary>
     public bool ServerUnreachable(DateTime nowUtc, TimeSpan grace, TimeSpan staleAfter)
-        => LastHandshakeUtc is { } hs ? nowUtc - hs > staleAfter : StartedUtc is { } s && nowUtc - s > grace;
+        => LastHandshakeUtc is { } hs ? HandshakeAge(hs, nowUtc) > staleAfter : StartedUtc is { } s && nowUtc - s > grace;
 
     /// <summary>Formato del file di stato scritto dal servizio (righe chiave=valore).</summary>
     public string Format() => string.Join("\n", new[]
@@ -44,6 +67,7 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
         Exit != VpnExitState.Spenta ? "uscita=" + (int)Exit : "",
         ViaHttps ? "viahttps=1" : "",
         ServerNotFound ? "servernontrovato=1" : "",
+        NotAccepted ? "nonaccettato=1" : "",
     }.Where(line => line.Length > 0)) + "\n";
 
     /// <summary>Legge il file di stato; null se è incompleto o rovinato.</summary>
@@ -70,6 +94,7 @@ public sealed record VpnStatus(DateTime? LastHandshakeUtc, ulong TxBytes, ulong 
                 ? (VpnExitState)(int)ex : VpnExitState.Spenta,
             ViaHttps = values.TryGetValue("viahttps", out var via) && via == 1,
             ServerNotFound = values.TryGetValue("servernontrovato", out var notFound) && notFound == 1,
+            NotAccepted = values.TryGetValue("nonaccettato", out var refused) && refused == 1,
         };
     }
 

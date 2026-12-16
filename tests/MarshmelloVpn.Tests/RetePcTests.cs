@@ -106,12 +106,14 @@ public sealed class UscitaDaCasaTests
         public readonly ClientSupervisor Sup;
 
         public bool ServerAnswers = true;
+        public IReadOnlyList<IPAddress> Local = [IPAddress.Parse("192.0.2.50")]; // gli indirizzi del PC: cambiano = un'altra rete
 
         public Rig()
         {
             Driver = new Driver(() => ServerAnswers ? WithHandshake(Now.AddSeconds(-5)) : new byte[80 + 136] is var b && BinaryPrimitives.TryWriteUInt32LittleEndian(b.AsSpan(72), 1) ? b : null);
             Sup = new ClientSupervisor(new VpnTunnelRunner(Driver, _ => IPAddress.Loopback), () => ClientProfile.Check(VpnClientProfileTests.Conf()),
-                () => Settings, () => Now, Log.Add, internetCheck: _ => { Probes++; return Task.FromResult(Answers.Count > 0 && Answers.Dequeue()); });
+                () => Settings, () => Now, Log.Add, () => Local,
+                internetCheck: _ => { Probes++; return Task.FromResult(Answers.Count > 0 && Answers.Dequeue()); });
         }
 
         public void Tick(int seconds = 2)
@@ -160,6 +162,70 @@ public sealed class UscitaDaCasaTests
         rig.Settings = new ClientSettings { UscitaDaCasa = true };
         rig.Tick();                                   // spegne per riaccendere con l'uscita
         rig.Tick();
+        Assert.Contains("0.0.0.0/1", rig.Driver.Created[^1].Routes);
+    }
+
+    /// <summary>Il server non fa uscire il traffico: tre prove e l'uscita si spegne. Restituisce quando.</summary>
+    private static DateTime UntilExitUnavailable(Rig rig)
+    {
+        rig.Tick();                                   // acceso con l'uscita
+        for (int i = 0; i < 12 && rig.Driver.Created.Count == 1; i++)
+            rig.Tick(3);
+        Assert.Contains("Uscita da casa non disponibile: passando dal server Internet non risponde (il server non fa uscire il traffico). "
+                        + "La spengo e riprovo fra 30 minuti, o subito se cambia la rete.", rig.Log);
+        var at = rig.Now;
+        rig.Tick();                                   // riacceso senza uscita
+        Assert.DoesNotContain("0.0.0.0/1", rig.Driver.Created[^1].Routes);
+        return at;
+    }
+
+    [Fact]
+    public void Servizio_ServerCheNonFaUscire_SiRiprovaDopoTrentaMinuti()
+    {
+        // fino alla 2.10.1 restava spenta finché non si toglieva e rimetteva la spunta (o cambiava la rete)
+        var rig = new Rig();
+        var off = UntilExitUnavailable(rig);
+        int created = rig.Driver.Created.Count;
+        while (rig.Now - off < ClientSupervisor.ExitUnavailableRetry - TimeSpan.FromMinutes(1))
+            rig.Tick();
+        Assert.Equal(created, rig.Driver.Created.Count); // per 29 minuti niente
+        Assert.Equal(VpnExitState.NonDisponibile, rig.Sup.ExitState(rig.Settings));
+
+        rig.Answers.Enqueue(true);                       // il server ora fa uscire il traffico
+        while (rig.Now - off < ClientSupervisor.ExitUnavailableRetry + TimeSpan.FromSeconds(30))
+            rig.Tick();
+        Assert.Equal(created + 1, rig.Driver.Created.Count);
+        Assert.Contains("0.0.0.0/1", rig.Driver.Created[^1].Routes);
+        Assert.Equal(VpnExitState.Attiva, rig.Sup.ExitState(rig.Settings));
+    }
+
+    [Fact]
+    public void Servizio_ServerCheNonFaUscire_UnCambioDiReteRiprovaSubito()
+    {
+        var rig = new Rig();
+        UntilExitUnavailable(rig);
+        rig.Tick(60);
+        int created = rig.Driver.Created.Count;
+        rig.Local = [IPAddress.Parse("198.51.100.20")];  // il portatile su un'altra rete
+        for (int i = 0; i < 15 && rig.Driver.Created.Count == created; i++)
+            rig.Tick();                                  // la rete nuova dura qualche secondo: spegne e riaccende
+        Assert.Equal(created + 1, rig.Driver.Created.Count);
+        Assert.Contains("0.0.0.0/1", rig.Driver.Created[^1].Routes); // con l'uscita, senza aspettare i 30 minuti
+        Assert.Contains(rig.Log, l => l.StartsWith("La rete è cambiata", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Servizio_ServerCheNonFaUscire_OrologioIndietro_LaRiprovaArrivaLoStesso()
+    {
+        var rig = new Rig();
+        UntilExitUnavailable(rig);
+        rig.Answers.Enqueue(true);                       // alla riprova il server fa uscire il traffico
+        rig.Now = rig.Now.AddHours(-3);                  // l'ora di Windows torna indietro di 3 ore
+        int created = rig.Driver.Created.Count;
+        var back = rig.Now;
+        while (rig.Now - back < ClientSupervisor.ExitUnavailableRetry + TimeSpan.FromSeconds(30))
+            rig.Tick();
+        Assert.Equal(created + 1, rig.Driver.Created.Count); // dopo 30 minuti, non dopo 3 ore e mezza
         Assert.Contains("0.0.0.0/1", rig.Driver.Created[^1].Routes);
     }
 

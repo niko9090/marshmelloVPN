@@ -24,7 +24,6 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private readonly ToolStripMenuItem _ipItem = new("Indirizzo IP: —") { Enabled = false };
     private readonly ToolStripMenuItem _toggleItem = new("Connetti");
     private readonly ToolStripMenuItem _autoStartItem = new("Avvia con Windows") { CheckOnClick = false };
-    private readonly ToolStripMenuItem _reconnectItem = new("Riconnetti da solo se cade") { CheckOnClick = false };
     private readonly ToolStripMenuItem _exitItem = new("Uscita da casa (tutto il traffico dal server)") { CheckOnClick = false };
     private readonly ToolStripMenuItem _httpsItem = new("Collegamento sempre via HTTPS") { CheckOnClick = false };
     private readonly ToolStripMenuItem _updateItem = new("Cerca aggiornamenti");
@@ -107,14 +106,23 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
             ShowBalloon(text, ShowPlancia, ToolTipIcon.Info, title);
         };
         // riconferma: un minuto dopo l'avvio (dell'icona o del servizio) e poi ogni 15 minuti l'icona richiede al server il
-        // profilo di questo PC; un indirizzo nuovo lo passa al servizio, che riaccende il tunnel (righe in servizio.log)
-        _reconfirm = new VpnReconfirmer(() => DateTime.UtcNow,
+        // profilo di questo PC; un indirizzo nuovo lo passa al servizio, che riaccende il tunnel (righe in servizio.log).
+        // Prima guarda nell'elenco dei PC dell'account se la chiave di questo PC c'è ancora: se manca la riconferma parte
+        // subito, e se non può (niente account) un avviso chiede di accedere di nuovo. Tempi sull'orologio che non torna indietro.
+        _reconfirm = new VpnReconfirmer(() => SteadyClock.UtcNow,
             () => VpnPcIdentity.Parse(ProtectedFile.ReadTrusted(ClientPaths.PublicProfile(programData), VpnPcIdentity.MaxFileBytes)),
             () => _net.Account.SignedIn && !_net.IsStopped ? _net.Account : null,
             () => _lastState == TunnelState.Acceso && _lastDetails?.LastHandshakeUtc is { } hs
-                  && DateTime.UtcNow - hs < ServicePolicy.HandshakeTimeout,
+                  && VpnStatus.HandshakeAge(hs, DateTime.UtcNow) < ServicePolicy.HandshakeTimeout,
             _net.RequestDeviceAsync, ClientConfigApplier.DefaultWorkFolder(), ClientPaths.AddressChange(programData),
-            line => ServiceLog.Append(ClientPaths.Log(programData), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Icona: {line}"));
+            line => ServiceLog.Append(ClientPaths.Log(programData), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Icona: {line}"),
+            accountKeys: _net.AccountKeysAsync,
+            notAccepted: () => _lastState == TunnelState.Acceso && _lastDetails is { NotAccepted: true },
+            notInNetwork: () =>
+            {
+                if (!_invoker.IsDisposed)
+                    _invoker.BeginInvoke(ShowNotInNetwork);
+            });
         _net.DevicesLoaded += _reconfirm.ObserveDevices;
         _programData = programData;
         _exePath = exePath;
@@ -148,7 +156,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
                 ((ToolStripMenuItem)_parallelItem.DropDownItems[i]).Checked = i + VpnTransferManager.MinParallel == current;
         };
         menu.Items.AddRange([_planciaItem, _messagesItem, _transfersItem, new ToolStripSeparator(), _statusItem, _ipItem, new ToolStripSeparator(), _toggleItem, loadConfigItem, new ToolStripSeparator(),
-            _autoStartItem, _reconnectItem, _exitItem, _httpsItem, new ToolStripSeparator(), _receiveItem, _parallelItem, new ToolStripSeparator(),
+            _autoStartItem, _exitItem, _httpsItem, new ToolStripSeparator(), _receiveItem, _parallelItem, new ToolStripSeparator(),
             _updateItem, new ToolStripSeparator(),
             new ToolStripMenuItem("Esci", null, (_, _) => ExitApp())]);
         _receiveItem.Click += (_, _) => ChooseReceiveFolder();
@@ -157,7 +165,6 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _updateItem.Click += (_, _) => OnUpdateItem();
         _toggleItem.Click += (_, _) => ToggleConnection();
         _autoStartItem.Click += (_, _) => SetAutoStart(!_settings.AvviaConWindows);
-        _reconnectItem.Click += (_, _) => SetReconnect(!_settings.RiconnettiDaSolo);
         _exitItem.Click += (_, _) => SetExit(!_settings.UscitaDaCasa);
         _httpsItem.Click += (_, _) => SetAlwaysHttps(!_settings.SempreViaHttps);
         _icon.ContextMenuStrip = menu;
@@ -258,7 +265,6 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     {
         _settings = ClientSettings.Load(ClientPaths.Settings(_programData)); // riletto: lo può cambiare anche altro
         _autoStartItem.Checked = _settings.AvviaConWindows;
-        _reconnectItem.Checked = _settings.RiconnettiDaSolo;
         _exitItem.Checked = _settings.UscitaDaCasa;
         _httpsItem.Checked = _settings.SempreViaHttps;
 
@@ -361,6 +367,29 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     {
         if (_lastUpdateCheckUtc is not { } last || DateTime.UtcNow - last > TimeSpan.FromMinutes(15))
             CheckForUpdates(manual: false);
+    }
+
+    /// <summary>
+    /// «Questo PC non è più nella rete: accedi di nuovo per rimetterlo» (una volta sola, dalla riconferma), col pulsante
+    /// «Accedi…» che apre la plancia sull'accesso. Non blocca l'icona: il resto continua mentre l'avviso è aperto.
+    /// </summary>
+    private void ShowNotInNetwork()
+    {
+        var signIn = new TaskDialogButton("Accedi…");
+        var page = new TaskDialogPage
+        {
+            Caption = "marshmelloVPN",
+            Heading = VpnReconfirmer.NotInNetworkText + ".",
+            Text = "Il server non riconosce più questo PC (tolto perché inattivo, o eliminato dalla plancia). Accedi con il tuo "
+                   + "account: marshmelloVPN lo rimette nella rete da sola, di solito con lo stesso indirizzo.",
+            Icon = TaskDialogIcon.Warning,
+            Buttons = { signIn, TaskDialogButton.Close },
+        };
+        if (TaskDialog.ShowDialog(page, TaskDialogStartupLocation.CenterScreen) == signIn)
+        {
+            ShowPlancia();
+            _plancia?.AskSignIn();
+        }
     }
 
     public void ShowPlancia()
@@ -822,12 +851,6 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     private void SetAlwaysHttps(bool enabled)
     {
         if (Save(_settings with { SempreViaHttps = enabled }))
-            Refresh();
-    }
-
-    private void SetReconnect(bool enabled)
-    {
-        if (Save(_settings with { RiconnettiDaSolo = enabled }))
             Refresh();
     }
 

@@ -16,6 +16,7 @@ internal static class ClientServiceHost
     private const int AcceptStop = 1, AcceptShutdown = 4;
 
     private static readonly ManualResetEvent StopEvent = new(false);
+    private static volatile bool _stopAsked; // STOP o SHUTDOWN da Windows: il segno «acceso dall'utente» si toglie
     private static IntPtr _statusHandle;
     private static string _programData = "";
     private static string _exeDirectory = "";
@@ -48,6 +49,10 @@ internal static class ClientServiceHost
         bool manual = false;
         for (int i = 1; i < argc; i++) // argv[0] è il nome del servizio
             manual |= string.Equals(Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size)), ServicePolicy.ManualArgument, StringComparison.OrdinalIgnoreCase);
+        // «acceso dall'utente»: con «--manuale» si scrive; senza (aggiornamento, riavvio del servizio fatto da Windows dopo un
+        // errore) un segno di questo avvio di Windows vale come «--manuale». Dopo il riavvio del PC non vale più.
+        var userMark = UserStartMarkFile.ForService(_programData, Log);
+        manual = userMark.StartedByUser(manual);
 
         int exitCode = 0;
         var settingsPath = ClientPaths.Settings(_programData);
@@ -73,7 +78,7 @@ internal static class ClientServiceHost
             {
                 // «Avvia con Windows» = no: all'avvio il servizio non fa nulla e si ferma (resta installato, si accende con «Connetti»)
                 Log("Avvio automatico disattivato: il tunnel non viene acceso.");
-                NewHostNames().Sync(false, null, DateTime.UtcNow); // nomi rimasti da un arresto brusco
+                NewHostNames().Sync(false, null, SteadyClock.UtcNow); // nomi rimasti da un arresto brusco
                 return;
             }
             using var runner = new VpnTunnelRunner(new WireGuardNtDriver());
@@ -88,10 +93,14 @@ internal static class ClientServiceHost
                 tunnelProbe: TunnelTraffic.SendProbe, // dopo l'handshake si controlla che dal tunnel torni traffico
                 profileChanged: profileFiles.ApplyPending, // indirizzo cambiato sul server: vpn.conf riscritto, tunnel riacceso
                 // il nome del server: rete, poi DNS-over-HTTPS, poi l'ultimo indirizzo buono salvato
-                serverResolver: ServerResolver(ClientPaths.ServerAddresses(_programData)));
+                serverResolver: ServerResolver(ClientPaths.ServerAddresses(_programData)),
+                // attese e tempi massimi su un orologio che non torna indietro: l'ora di Windows spostata indietro di ore
+                // non deve fermare i nuovi tentativi per altrettanto
+                steadyClock: () => SteadyClock.UtcNow,
+                stopRequested: () => StopEvent.WaitOne(0)); // arresto chiesto: non si accende più niente
             var hostNames = NewHostNames();
             using var peers = new PeerAgent(Log);
-            var guard = new ServiceStepGuard(() => DateTime.UtcNow, Log); // un errore imprevisto in un passo non ferma il servizio
+            var guard = new ServiceStepGuard(() => SteadyClock.UtcNow, Log); // un errore imprevisto in un passo non ferma il servizio
             SetStatus(Running, 0, 0);
             try
             {
@@ -102,8 +111,8 @@ internal static class ClientServiceHost
                         if (!supervisor.Tick())
                             return false;
                         var active = supervisor.ActiveProfile;
-                        profileFiles.Publish(active, DateTime.UtcNow); // anche col tunnel spento: dal profilo su disco
-                        hostNames.Sync(active is not null, active?.AllowedIPs, DateTime.UtcNow);
+                        profileFiles.Publish(active, SteadyClock.UtcNow); // anche col tunnel spento: dal profilo su disco
+                        hostNames.Sync(active is not null, active?.AllowedIPs, SteadyClock.UtcNow);
                         if (active is not null && WireGuardConfig.TryParseCidr(active.Address, out var ip, out _))
                             peers.Listen(System.Net.IPAddress.Parse(ip));
                         else
@@ -114,7 +123,10 @@ internal static class ClientServiceHost
                     });
                     if (!keepGoing)
                     {
-                        exitCode = 1;
+                        // un passo che chiede di fermarsi non c'è più dalla 2.10.2 (il supervisore riprova sempre): se
+                        // capita, Windows riavvia il servizio (codice di uscita) e il segno «acceso dall'utente» resta
+                        if (!StopEvent.WaitOne(0))
+                            exitCode = 1;
                         break;
                     }
                 }
@@ -124,9 +136,11 @@ internal static class ClientServiceHost
             {
                 SetStatus(StopPending, 0, 10000);
                 peers.Stop();
-                hostNames.Sync(false, null, DateTime.UtcNow);
+                hostNames.Sync(false, null, SteadyClock.UtcNow);
                 supervisor.Shutdown();
                 TryDelete(ClientPaths.Status(_programData));
+                if (_stopAsked)
+                    userMark.Clear(); // «Disconnetti», installazione o spegnimento: al prossimo avvio decide «Avvia con Windows»
             }
         }
         catch (Exception ex)
@@ -145,7 +159,10 @@ internal static class ClientServiceHost
     private static uint Handler(uint control, uint eventType, IntPtr eventData, IntPtr context)
     {
         if (control is 1 or 5) // STOP, SHUTDOWN
+        {
+            _stopAsked = true;
             StopEvent.Set();
+        }
         return 0;
     }
 

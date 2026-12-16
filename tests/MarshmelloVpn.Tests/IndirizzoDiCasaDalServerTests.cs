@@ -224,15 +224,17 @@ public sealed class IndirizzoDiCasaDalServerTests : IDisposable
     }
 
     [Fact]
-    public void SenzaRiconnessioneAutomatica_IlTunnelAccesoNonSiTocca_ValeDallaProssimaAccensione()
+    public void ColVecchioRiconnettiSpento_SiRiaccendeLoStessoColNuovoIndirizzo()
     {
-        var rig = new Rig(ConfWithOldLan(), OnLan) { Answers = _ => true, Settings = new ClientSettings { RiconnettiDaSolo = false } };
+        // «Riconnetti da solo» non c'è più (2.10.2): il valore vecchio nelle impostazioni si ignora, il tunnel segue il server
+        var rig = new Rig(ConfWithOldLan(), OnLan)
+        {
+            Answers = _ => true,
+            Settings = ClientSettings.Load("impostazioni.json", _ => "{ \"RiconnettiDaSolo\": false }"),
+        };
         rig.Run(30);
         rig.Published = New;
         rig.Run(60);
-        Assert.Equal(["192.168.1.117"], rig.Hosts);
-        rig.Sup.Shutdown();
-        rig.Sup.Tick();
         Assert.Equal(["192.168.1.117", "192.168.1.170"], rig.Hosts);
     }
 

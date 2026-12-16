@@ -61,6 +61,51 @@ public sealed class VpnDashboardClient : IDisposable
     }
 
     /// <summary>
+    /// Le chiavi pubbliche dei PC dell'account del token (<c>GET v1/vpn/devices</c>: nome, indirizzo, chiave pubblica e data
+    /// di ogni PC dell'account). L'icona ci guarda se questo PC c'è ancora (vedi la riconferma). Stessi errori di
+    /// <see cref="GetDevicesAsync"/>; una risposta che non è un elenco è un <see cref="SyncServerException"/> «invalid_response».
+    /// </summary>
+    public async Task<IReadOnlyList<string>> GetAccountKeysAsync(string token, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, "v1/vpn/devices");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        try
+        {
+            using var r = await _http.SendAsync(req, ct);
+            if (r.StatusCode is HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout)
+                throw new SyncUnreachableException(
+                    $"Il server di sincronizzazione è spento o si sta riavviando (errore {(int)r.StatusCode}).", serverDown: true);
+            var body = await r.Content.ReadAsStringAsync(ct);
+            if (!r.IsSuccessStatusCode)
+                throw Error(r.StatusCode, body);
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                    throw new SyncServerException(r.StatusCode, "invalid_response", "Risposta del server non valida (elenco dei PC).");
+                var keys = new List<string>();
+                foreach (var device in doc.RootElement.EnumerateArray())
+                    if (device.ValueKind == JsonValueKind.Object && device.TryGetProperty("publicKey", out var key)
+                        && key.ValueKind == JsonValueKind.String && key.GetString() is { Length: > 0 } text)
+                        keys.Add(text);
+                return keys;
+            }
+            catch (JsonException)
+            {
+                throw new SyncServerException(r.StatusCode, "invalid_response", "Risposta del server non valida (elenco dei PC).");
+            }
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new SyncUnreachableException("Il server di sincronizzazione non è raggiungibile.", ex);
+        }
+        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new SyncUnreachableException("Il server di sincronizzazione non risponde.", ex);
+        }
+    }
+
+    /// <summary>
     /// Rinomina un PC del proprio account (<c>POST v1/vpn/devices/{nome}/rename</c>): il nome nuovo lo vedono tutti i PC
     /// dell'account; chiave e indirizzo restano. Errori: <c>invalid_name</c> (400), <c>not_found</c> (404, non è un PC del
     /// tuo account), <c>name_taken</c> (409).

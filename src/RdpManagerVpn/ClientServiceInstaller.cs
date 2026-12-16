@@ -36,23 +36,43 @@ public sealed class ClientServiceInstaller(ICommandRunner sc)
 
     public static string ServiceCommandLine(string exePath) => $"\"{exePath}\" --servizio";
 
+    /// <summary>Registra o aggiorna il servizio; al primo comando di sc che non riesce, un'eccezione (dopo aver provato tutti).</summary>
+    /// <exception cref="InvalidOperationException">Un comando di sc non è riuscito.</exception>
     public void Install(string exePath)
     {
+        if (TryInstall(exePath) is [var first, ..])
+            throw new InvalidOperationException(first);
+    }
+
+    /// <summary>
+    /// Registra o aggiorna il servizio. Ogni comando si prova anche se uno prima non riesce (per esempio la descrizione o i
+    /// permessi): un servizio registrato con qualcosa in meno è meglio di nessun servizio. Restituisce le righe degli errori
+    /// per il registro (vuoto = tutto a posto); dopo si prova comunque ad avviarlo (vedi --installa-servizio).
+    /// </summary>
+    public IReadOnlyList<string> TryInstall(string exePath)
+    {
+        var failed = new List<string>();
+        void Check(int code, string verb)
+        {
+            if (code != 0)
+                failed.Add($"sc {verb} non riuscito (codice {code}).");
+        }
         var name = ClientPaths.ServiceName;
         string verb = sc.Run("sc.exe", "query", name) == 0 ? "config" : "create"; // già presente (reinstallazione): si aggiorna
-        Require(sc.Run("sc.exe", verb, name, "binPath=", ServiceCommandLine(exePath), "start=", "auto",
+        Check(sc.Run("sc.exe", verb, name, "binPath=", ServiceCommandLine(exePath), "start=", "auto",
             "DisplayName=", "marshmelloVPN", "depend=", "Nsi/TcpIp"), verb);
-        Require(sc.Run("sc.exe", "description", name, "Tunnel VPN WireGuard di marshmelloVPN"), "description");
-        Require(sc.Run("sc.exe", "failure", name, "reset=", "86400", "actions=", "restart/5000/restart/30000/restart/60000"), "failure");
+        Check(sc.Run("sc.exe", "description", name, "Tunnel VPN WireGuard di marshmelloVPN"), "description");
+        Check(sc.Run("sc.exe", "failure", name, "reset=", "86400", "actions=", "restart/5000/restart/30000/restart/60000"), "failure");
         // Il riavvio scatta anche quando il servizio si ferma da sé con un errore (codice di uscita), non solo se il processo cade:
         // senza, un errore nel ciclo lasciava la VPN spenta fino al riavvio del PC.
-        Require(sc.Run("sc.exe", "failureflag", name, "1"), "failureflag");
-        Require(sc.Run("sc.exe", "sdset", name, Sddl), "sdset");
+        Check(sc.Run("sc.exe", "failureflag", name, "1"), "failureflag");
+        Check(sc.Run("sc.exe", "sdset", name, Sddl), "sdset");
         // Gli altri PC della VPN chiedono al servizio «chi sei» e «accendi quel PC» (UDP, solo sull'indirizzo VPN): regola del
         // firewall per il programma. Se netsh non riesce la VPN funziona lo stesso (solo l'accensione da lontano no).
         sc.Run("netsh.exe", "advfirewall", "firewall", "delete", "rule", "name=" + FirewallRuleName);
         sc.Run("netsh.exe", "advfirewall", "firewall", "add", "rule", "name=" + FirewallRuleName, "dir=in", "action=allow",
             "program=" + exePath, "protocol=UDP", "localport=" + MarshmelloVpn.Core.PeerProtocol.Port, "profile=any", "enable=yes");
+        return failed;
     }
 
     /// <summary>Nome della regola del firewall per i messaggi fra i PC della VPN (senza spazi: netsh li vuole così).</summary>

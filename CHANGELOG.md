@@ -1,5 +1,47 @@
 # Novità di marshmelloVPN
 
+## Non pubblicata
+
+**«Riconnetti da solo» non c'è più: la VPN accesa si rimette sempre in piedi da sola**
+- La voce è sparita dal menu dell'icona. Con la spunta tolta succedevano cose che nessuno voleva: un'accensione fallita
+  (rete non ancora pronta all'avvio) spegneva il servizio, un cambio di rete non riaccendeva il tunnel, e al lavoro con
+  WireGuard bloccato la VPN restava sul primo modo invece di passare al collegamento via HTTPS.
+- Adesso, finché la VPN è accesa, ogni errore si riprova, il cambio di rete la riaccende, il giro dei modi arriva fino
+  al relay. Per non avere la VPN c'è «Disconnetti».
+- Chi aveva tolto la spunta non deve fare niente: il valore vecchio nelle impostazioni si ignora, senza errori, e sparisce
+  al primo salvataggio.
+
+**Accesa con «Connetti» resta accesa anche dopo un aggiornamento**
+- Con «Avvia con Windows» spento, dopo un aggiornamento o dopo un riavvio del servizio fatto da Windows (per un errore)
+  la VPN accesa a mano restava spenta. Adesso il servizio si ricorda che l'avevi accesa tu, finché il PC resta acceso.
+- Al riavvio del PC conta di nuovo «Avvia con Windows», come prima. «Disconnetti» toglie il ricordo.
+
+**Un aggiornamento che non va in fondo non lascia più la VPN spenta**
+- Prima di sostituire i file l'installazione aspetta che il servizio sia fermo davvero (fino a un minuto e mezzo) e chiude
+  solo le icone: il servizio non lo uccide più. Se non si ferma, l'aggiornamento si annulla e resta tutto com'era.
+- Se l'installazione si interrompe a metà (file bloccato, errore, annullata), il servizio torna acceso com'era e l'icona
+  si riapre da sola in tutti gli utenti collegati, senza fumetti.
+- Se un passo dell'installazione del servizio non riesce, il motivo va nel registro e il servizio si avvia lo stesso:
+  prima l'aggiornamento si fermava lì e la VPN restava spenta.
+
+**PC tolto dal server: torna da solo, o te lo dice**
+- All'avvio e poi ogni 15 minuti l'icona guarda se questo PC c'è ancora fra i PC del tuo account. Se il server l'ha tolto
+  (inattivo da troppo, o eliminato dalla plancia), lo rimette subito, di solito con lo stesso indirizzo.
+- Quando il collegamento via HTTPS arriva al server ma il server non accetta più il PC, il servizio lo scrive nel
+  registro e l'icona controlla subito, senza aspettare il giro dei 15 minuti.
+- Se rimetterlo non si può (nessun account, password cambiata), l'icona lo dice una volta: «Questo PC non è più nella
+  rete: accedi di nuovo per rimetterlo», con il pulsante «Accedi…».
+
+**Uscita da casa: si riprova da sola**
+- Se il server non fa uscire il traffico su Internet, l'uscita da casa si spegne come prima, ma adesso si riprova dopo
+  30 minuti e subito a ogni cambio di rete. Prima restava spenta finché non si toglieva e rimetteva la spunta.
+
+**L'ora di Windows che salta indietro non blocca più la VPN**
+- Se l'orologio del PC tornava indietro (sincronizzazione, batteria dell'orologio scarica), le attese fra un tentativo e
+  l'altro duravano ore. Adesso si contano con un orologio che non torna mai indietro.
+- Un ultimo contatto col server che risulta «nel futuro» vale come vecchio, e il tunnel si riaccende invece di sembrare
+  collegato.
+
 ## 2.10.1
 
 **Un DNS che non risponde non spegne più la VPN**

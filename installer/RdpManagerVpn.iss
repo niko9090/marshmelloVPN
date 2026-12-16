@@ -19,8 +19,10 @@
 ; «RdpManagerVpn.exe --importa-rdpmanager» copia il profilo di RdpManager, ferma «RdpManagerVpn», avvia «RdpManagerVpnClient»
 ; e aspetta l'handshake; l'esito è in %ProgramData%\RdpManagerVPN\migrato.txt o migrazione-fallita.txt.
 ;
-; Aggiornamento: PrepareToInstall ferma SOLO il servizio «RdpManagerVpnClient» e chiude l'icona; alla fine
-; «--installa-servizio» lo riconfigura e lo riavvia. Funziona anche silenzioso (/SILENT /SUPPRESSMSGBOXES /NORESTART, come fa
+; Aggiornamento: PrepareToInstall ferma SOLO il servizio «RdpManagerVpnClient» (con sc, aspettando che sia fermo davvero) e
+; chiude le icone degli utenti; alla fine «--installa-servizio» lo riconfigura e lo riavvia, con «--manuale» se era acceso.
+; Se l'installazione non arriva in fondo, DeinitializeSetup rimette il servizio come era e riapre le icone (servizio.iss).
+; Funziona anche silenzioso (/SILENT /SUPPRESSMSGBOXES /NORESTART, come fa
 ; l'aggiornamento automatico dell'icona) e da SYSTEM (strumenti di distribuzione): l'avvio dell'icona all'accesso è la voce
 ; HKLM\...\Run «RdpManagerVPN» per tutti gli utenti, e l'icona non si avvia dentro l'installazione fatta da SYSTEM.
 ; La disinstallazione usa «--rimuovi --tutto»: servizio, voce di avvio e %ProgramData%\RdpManagerVPN spariscono.
@@ -116,8 +118,9 @@ Root: HKCU; Subkey: "Software\Classes\.rdpmconfig"; ValueType: string; ValueName
 ; Profilo leggibile solo da SYSTEM e amministratori (SID noti: funziona in ogni lingua di Windows).
 Filename: "{sys}\icacls.exe"; Parameters: """{app}\vpn.conf"" /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F"; Flags: runhidden waituntilterminated; StatusMsg: "Protezione del profilo..."
 #endif
-; Servizio registrato (o riconfigurato) e riavviato: era stato fermato da PrepareToInstall.
-Filename: "{app}\{#AppExe}"; Parameters: "--installa-servizio"; Check: not IsMigration; Flags: runhidden waituntilterminated; StatusMsg: "Installazione del servizio marshmelloVPN..."
+; Servizio registrato (o riconfigurato) e riavviato: era stato fermato da PrepareToInstall. Se era acceso riparte con
+; «--manuale», come «Connetti»: la VPN torna accesa anche con «Avvia con Windows» spento.
+Filename: "{app}\{#AppExe}"; Parameters: "--installa-servizio{code:ServiceStartArgs}"; Check: not IsMigration; Flags: runhidden waituntilterminated; StatusMsg: "Installazione del servizio marshmelloVPN..."
 ; /MIGRA=1: servizio registrato ma fermo, poi l'importazione del tunnel di RdpManager (mai due tunnel accesi insieme).
 Filename: "{app}\{#AppExe}"; Parameters: "--installa-servizio --senza-avvio"; Check: IsMigration; Flags: runhidden waituntilterminated; StatusMsg: "Installazione del servizio marshmelloVPN..."
 Filename: "{app}\{#AppExe}"; Parameters: "--importa-rdpmanager"; Check: IsMigration; Flags: runhidden waituntilterminated; StatusMsg: "Importazione del tunnel di RdpManager..."
@@ -140,6 +143,8 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+#include "servizio.iss"
+
 var
   ConfigPath: String;
   ConfigSearched: Boolean;
@@ -182,12 +187,6 @@ begin
   Result := ExpandConstant('{param:MIGRA|0}') = '1';
 end;
 
-// Installazione fatta dall'account SYSTEM (strumenti di distribuzione): niente icona dentro la sessione del servizio.
-function IsSystemAccount: Boolean;
-begin
-  Result := CompareText(GetUserNameString, 'SYSTEM') = 0;
-end;
-
 function HasConfigFile: Boolean;
 begin
   Result := ConfigFile('') <> '';
@@ -211,22 +210,22 @@ begin
       RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\.rdpmconfig');
 end;
 
-// Reinstallazione sopra una versione già presente: il NOSTRO servizio e l'icona vanno fermati, altrimenti i file sono in uso.
-// Il servizio del tunnel integrato di RdpManager («RdpManagerVpn») non si tocca qui: lo ferma solo --importa-rdpmanager.
-// Alla fine --installa-servizio riconfigura e riavvia «RdpManagerVpnClient».
+// Reinstallazione sopra una versione già presente: il NOSTRO servizio e le icone vanno fermati, altrimenti i file sono in uso
+// (servizio.iss). Il servizio del tunnel integrato di RdpManager («RdpManagerVpn») non si tocca qui: lo ferma solo
+// --importa-rdpmanager. Alla fine --installa-servizio riconfigura e riavvia «RdpManagerVpnClient».
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  Code, I: Integer;
 begin
-  Result := '';
-  Exec(ExpandConstant('{sys}\sc.exe'), 'stop RdpManagerVpnClient', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  // aspetta che sia fermo davvero (al massimo 15 s): «sc query» + «find» esce con 0 finché risulta ancora in funzione
-  for I := 1 to 30 do
-  begin
-    if not Exec(ExpandConstant('{cmd}'), '/C ""' + ExpandConstant('{sys}\sc.exe') + '" query RdpManagerVpnClient | "' +
-      ExpandConstant('{sys}\find.exe') + '" "STOP_PENDING""', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-      Break;
-    Sleep(500);
-  end;
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := PrepareService;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssDone then
+    InstallDone := True;
+end;
+
+// Installazione non arrivata in fondo (errore, annullata): servizio e icone come prima (servizio.iss).
+procedure DeinitializeSetup;
+begin
+  RestoreServiceIfUnfinished;
 end;

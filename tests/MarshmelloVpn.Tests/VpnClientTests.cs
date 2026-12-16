@@ -137,17 +137,16 @@ public class VpnClientSettingsTests : IDisposable
     {
         var s = ClientSettings.Load(Path.Combine(_dir, "manca.json"));
         Assert.True(s.AvviaConWindows);
-        Assert.True(s.RiconnettiDaSolo);
     }
 
     [Fact]
     public void VpnClient_Impostazioni_SalvaERilegge()
     {
         var path = Path.Combine(_dir, "sotto", "impostazioni.json");
-        new ClientSettings { AvviaConWindows = false, RiconnettiDaSolo = false }.Save(path);
+        new ClientSettings { AvviaConWindows = false, UscitaDaCasa = true }.Save(path);
         var s = ClientSettings.Load(path);
         Assert.False(s.AvviaConWindows);
-        Assert.False(s.RiconnettiDaSolo);
+        Assert.True(s.UscitaDaCasa);
         Assert.False(File.Exists(path + ".tmp"));
     }
 
@@ -155,10 +154,26 @@ public class VpnClientSettingsTests : IDisposable
     public void VpnClient_Impostazioni_JsonSemplice()
     {
         var path = Path.Combine(_dir, "impostazioni.json");
-        new ClientSettings { RiconnettiDaSolo = false }.Save(path);
+        new ClientSettings { AvviaConWindows = false }.Save(path);
         var text = File.ReadAllText(path);
-        Assert.Contains("\"AvviaConWindows\": true", text);
-        Assert.Contains("\"RiconnettiDaSolo\": false", text);
+        Assert.Contains("\"AvviaConWindows\": false", text);
+        Assert.DoesNotContain("Riconnetti", text); // «Riconnetti da solo» non c'è più (2.10.2)
+    }
+
+    [Fact]
+    public void VpnClient_Impostazioni_RiconnettiDaSoloVecchio_SiIgnoraESparisceAlSalvataggio()
+    {
+        // file di una versione di prima, con la spunta tolta: si legge senza errori, il valore non conta più e al primo
+        // salvataggio dell'icona sparisce dal file
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "impostazioni.json");
+        File.WriteAllText(path, "{ \"AvviaConWindows\": false, \"RiconnettiDaSolo\": false, \"UscitaDaCasa\": true }");
+        var s = ClientSettings.Load(path);
+        Assert.False(s.AvviaConWindows);
+        Assert.True(s.UscitaDaCasa);
+        Assert.Equal(new ClientSettings { AvviaConWindows = false, UscitaDaCasa = true }, s);
+        (s with { SempreViaHttps = true }).Save(path);
+        Assert.DoesNotContain("Riconnetti", File.ReadAllText(path));
     }
 
     [Theory]
@@ -175,9 +190,9 @@ public class VpnClientSettingsTests : IDisposable
     [Fact]
     public void VpnClient_Impostazioni_CampoMancante_HaIlValorePredefinito()
     {
-        var s = ClientSettings.Load("x.json", _ => "{ \"RiconnettiDaSolo\": false }");
+        var s = ClientSettings.Load("x.json", _ => "{ \"UscitaDaCasa\": true }");
         Assert.True(s.AvviaConWindows);
-        Assert.False(s.RiconnettiDaSolo);
+        Assert.True(s.UscitaDaCasa);
     }
 }
 
@@ -267,6 +282,18 @@ public class VpnClientServiceTests
     }
 
     [Fact]
+    public void VpnClient_Installazione_UnComandoScFallisce_GliAltriSiFannoLoStesso_EDiceQuali()
+    {
+        // --installa-servizio dell'installer: un comando che non riesce si scrive nel registro e il servizio si avvia lo stesso
+        var runner = new RecordingRunner(a => a[0] == "failure" ? 1072 : 0);
+        var failed = new ClientServiceInstaller(runner).TryInstall(@"C:\App\x.exe");
+        Assert.Equal(["sc failure non riuscito (codice 1072)."], failed);
+        Assert.Contains(runner.Calls, c => c.StartsWith("failureflag ", StringComparison.Ordinal));
+        Assert.Contains(runner.Calls, c => c.StartsWith("sdset ", StringComparison.Ordinal));
+        Assert.Empty(new ClientServiceInstaller(new RecordingRunner()).TryInstall(@"C:\App\x.exe"));
+    }
+
+    [Fact]
     public void VpnClient_Rimozione_FermaECancella()
     {
         var runner = new RecordingRunner();
@@ -297,14 +324,26 @@ public class VpnClientServiceTests
     [Fact]
     public void VpnClient_Policy_Riconnessione()
     {
-        var on = new ClientSettings { RiconnettiDaSolo = true };
-        var off = new ClientSettings { RiconnettiDaSolo = false };
-        Assert.True(ServicePolicy.NeedsReconnect(on, null, T0, T0));                                  // adattatore sparito
-        Assert.False(ServicePolicy.NeedsReconnect(on, Status(T0), T0, T0.AddMinutes(4)));              // handshake recente
-        Assert.True(ServicePolicy.NeedsReconnect(on, Status(T0), T0, T0.AddMinutes(6)));               // handshake vecchio
-        Assert.False(ServicePolicy.NeedsReconnect(on, Status(null), T0, T0.AddSeconds(60)));           // ancora in attesa del primo
-        Assert.True(ServicePolicy.NeedsReconnect(on, Status(null), T0, T0.AddSeconds(150)));           // il server non risponde
-        Assert.False(ServicePolicy.NeedsReconnect(off, null, T0, T0.AddHours(1)));                     // disattivata
+        Assert.True(ServicePolicy.NeedsReconnect(null, TimeSpan.Zero, T0));                                   // adattatore sparito
+        Assert.False(ServicePolicy.NeedsReconnect(Status(T0), TimeSpan.FromMinutes(4), T0.AddMinutes(4)));     // handshake recente
+        Assert.True(ServicePolicy.NeedsReconnect(Status(T0), TimeSpan.FromMinutes(6), T0.AddMinutes(6)));      // handshake vecchio
+        Assert.False(ServicePolicy.NeedsReconnect(Status(null), TimeSpan.FromSeconds(60), T0));                // ancora in attesa del primo
+        Assert.True(ServicePolicy.NeedsReconnect(Status(null), TimeSpan.FromSeconds(150), T0));                // il server non risponde
+    }
+
+    [Fact]
+    public void VpnClient_Policy_HandshakeNelFuturo_ValeComeVecchio()
+    {
+        // l'ora di Windows è tornata indietro di 3 ore dopo l'ultimo handshake: «nel futuro» non vuol dire recente
+        var now = T0.AddHours(-3);
+        Assert.True(ServicePolicy.NeedsReconnect(Status(T0), TimeSpan.FromMinutes(1), now));
+        Assert.Equal(TimeSpan.MaxValue, VpnStatus.HandshakeAge(T0, now));
+        Assert.True(Status(T0).ServerUnreachable(now, ServicePolicy.NoContactGrace, ServicePolicy.HandshakeTimeout));
+        Assert.Equal("Server non raggiungibile", ClientStatusText.Describe(TunnelState.Acceso, Status(T0), now));
+        // qualche secondo di differenza (arrotondamenti) no
+        Assert.Equal(TimeSpan.Zero, VpnStatus.HandshakeAge(T0, T0.AddSeconds(-20)));
+        Assert.False(ServicePolicy.NeedsReconnect(Status(T0), TimeSpan.FromMinutes(1), T0.AddSeconds(-20)));
+        Assert.Equal("Connesso", ClientStatusText.Describe(TunnelState.Acceso, Status(T0), T0.AddSeconds(-20)));
     }
 
     [Fact]
@@ -377,32 +416,67 @@ public class VpnClientSupervisorTests
         Assert.Equal(2, driver.Created);
     }
 
+    /// <summary>Le impostazioni di una versione di prima con «Riconnetti da solo» tolto: il valore si ignora.</summary>
+    private static ClientSettings OldNoReconnect() => ClientSettings.Load("impostazioni.json", _ => "{ \"RiconnettiDaSolo\": false }");
+
     [Fact]
-    public void VpnClient_Supervisore_AdattatoreCaduto_SenzaRiconnessioneRestaAcceso()
+    public void VpnClient_Supervisore_AdattatoreCaduto_RiconnetteAncheColVecchioRiconnettiSpento()
     {
         var driver = new FakeDriver(() => new FakeAdapter(null));
         var t = T0;
-        var sup = new ClientSupervisor(new VpnTunnelRunner(driver, _ => IPAddress.Loopback), Good,
-            () => new ClientSettings { RiconnettiDaSolo = false }, () => t, _ => { });
-        sup.Tick();
+        var sup = new ClientSupervisor(new VpnTunnelRunner(driver, _ => IPAddress.Loopback), Good, OldNoReconnect, () => t, _ => { });
+        sup.Tick();                // accende
         t = t.AddSeconds(2);
-        sup.Tick();
+        sup.Tick();                // lo trova morto e lo spegne
+        t = t.AddSeconds(2);
+        sup.Tick();                // lo riaccende: «Riconnetti da solo» non c'è più
         Assert.True(sup.Connected);
-        Assert.Equal(1, driver.Created);
+        Assert.Equal(2, driver.Created);
     }
 
     [Fact]
-    public void VpnClient_Supervisore_ProfiloAssente_RiprovaSeAttivoAltrimentiSiArrende()
+    public void VpnClient_Supervisore_ProfiloAssente_RiprovaSempreSenzaFermarsi()
     {
+        // prima, con «Riconnetti da solo» spento, il passo restituiva false e il servizio si fermava (codice 1)
         var driver = new FakeDriver(() => new FakeAdapter(null));
         var bad = ClientProfile.Load(["x"], _ => null);
         var log = new List<string>();
         var t = T0;
-        var retry = new ClientSupervisor(new VpnTunnelRunner(driver), () => bad, () => new ClientSettings(), () => t, log.Add);
-        Assert.True(retry.Tick());
-        Assert.Contains(log, l => l.Contains("non trovato"));
-        var giveUp = new ClientSupervisor(new VpnTunnelRunner(driver), () => bad, () => new ClientSettings { RiconnettiDaSolo = false }, () => t, _ => { });
-        Assert.False(giveUp.Tick());
+        var sup = new ClientSupervisor(new VpnTunnelRunner(driver), () => bad, OldNoReconnect, () => t, log.Add);
+        for (int i = 0; i < 20; i++)
+        {
+            Assert.True(sup.Tick());
+            t = t.Add(ServicePolicy.RetryDelay);
+        }
+        Assert.Equal(20, log.Count(l => l.Contains("non trovato")));
+        Assert.Equal(0, driver.Created);
+    }
+
+    [Fact]
+    public void VpnClient_Supervisore_AccensioneFallita_RiprovaSempreAncheColVecchioRiconnettiSpento()
+    {
+        int attempts = 0;
+        var driver = new FakeDriver(() => { attempts++; throw new InvalidOperationException("adattatore non creato"); });
+        var t = T0;
+        var sup = new ClientSupervisor(new VpnTunnelRunner(driver, _ => IPAddress.Loopback), Good, OldNoReconnect, () => t, _ => { });
+        for (int i = 0; i < 10; i++)
+        {
+            Assert.True(sup.Tick()); // mai false: il servizio non si ferma
+            t = t.Add(ServicePolicy.RetryDelay);
+        }
+        Assert.Equal(10, attempts);
+    }
+
+    [Fact]
+    public void VpnClient_Supervisore_ArrestoChiesto_NonAccendeEDiceDiFermarsi()
+    {
+        var driver = new FakeDriver(() => new FakeAdapter(null));
+        bool stopping = false;
+        var t = T0;
+        var sup = new ClientSupervisor(new VpnTunnelRunner(driver, _ => IPAddress.Loopback), Good, () => new ClientSettings(),
+            () => t, _ => { }, stopRequested: () => stopping);
+        stopping = true;
+        Assert.False(sup.Tick()); // l'unico caso in cui il passo dice di fermarsi
         Assert.Equal(0, driver.Created);
     }
 
@@ -420,6 +494,45 @@ public class VpnClientSupervisorTests
         t = t.Add(ServicePolicy.RetryDelay);
         sup.Tick();
         Assert.Equal(2, attempts);
+    }
+
+    [Fact]
+    public void VpnClient_Supervisore_OrologioIndietroDiTreOre_NonBloccaINuoviTentativi()
+    {
+        // solo l'ora di Windows (le prove): l'orologio dei tempi interni la segue ma ne salta gli spostamenti all'indietro
+        int attempts = 0;
+        var driver = new FakeDriver(() => { attempts++; throw new InvalidOperationException("rete non pronta"); });
+        var t = T0;
+        var sup = new ClientSupervisor(new VpnTunnelRunner(driver, _ => IPAddress.Loopback), Good, () => new ClientSettings(), () => t, _ => { });
+        Assert.True(sup.Tick());   // primo tentativo, fallito
+        t = t.AddHours(-3);        // l'ora di Windows torna indietro di 3 ore (sincronizzazione, batteria dell'orologio)
+        for (var waited = TimeSpan.Zero; waited <= ServicePolicy.RetryDelay + TimeSpan.FromSeconds(4); waited += TimeSpan.FromSeconds(2))
+        {
+            t = t.AddSeconds(2);
+            Assert.True(sup.Tick());
+        }
+        Assert.Equal(2, attempts); // riprovato dopo l'attesa normale, non fra 3 ore
+    }
+
+    [Fact]
+    public void VpnClient_Supervisore_OrologioIndietroDiTreOre_ColContatoreDelSistema()
+    {
+        // come nel servizio: l'ora di Windows per gli handshake e lo stato, il contatore per le attese
+        int attempts = 0;
+        var driver = new FakeDriver(() => { attempts++; throw new InvalidOperationException("rete non pronta"); });
+        var wall = T0;
+        var steady = T0;
+        var sup = new ClientSupervisor(new VpnTunnelRunner(driver, _ => IPAddress.Loopback), Good, () => new ClientSettings(),
+            () => wall, _ => { }, steadyClock: () => steady);
+        sup.Tick();
+        wall = wall.AddHours(-3);
+        for (int i = 0; i < 3; i++)
+        {
+            steady += ServicePolicy.RetryDelay;
+            wall += ServicePolicy.RetryDelay;
+            sup.Tick();
+        }
+        Assert.Equal(4, attempts);
     }
 }
 

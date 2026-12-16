@@ -2,10 +2,14 @@ using System.Text.RegularExpressions;
 
 namespace MarshmelloVpn.Tests;
 
-/// <summary>installer\RdpManagerVpn.iss: servizio fermato e riavviato, avvio per tutti gli utenti, /MIGRA=1.</summary>
+/// <summary>
+/// installer\RdpManagerVpn.iss e installer\servizio.iss: servizio fermato e riavviato, installazione non conclusa, avvio per
+/// tutti gli utenti, /MIGRA=1.
+/// </summary>
 public class InstallerScriptTests
 {
     private static readonly string Iss = File.ReadAllText(RepoFile("installer", "RdpManagerVpn.iss"));
+    private static readonly string Service = File.ReadAllText(RepoFile("installer", "servizio.iss"));
 
     private static string RepoFile(params string[] parts)
     {
@@ -23,28 +27,79 @@ public class InstallerScriptTests
         return Iss[start..(end < 0 ? Iss.Length : end)];
     }
 
-    private static string PrepareToInstall()
+    private static string Function(string text, string name)
     {
-        int start = Iss.IndexOf("function PrepareToInstall", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        return Iss[start..Iss.IndexOf("\nend;", start, StringComparison.Ordinal)];
+        int start = text.IndexOf(name, StringComparison.Ordinal);
+        Assert.True(start >= 0, "manca " + name);
+        return text[start..text.IndexOf("\nend;", start, StringComparison.Ordinal)];
     }
+
+    private static string PrepareToInstall() => Function(Iss, "function PrepareToInstall");
 
     [Fact]
     public void Prima_di_installare_ferma_solo_il_proprio_servizio()
     {
-        var prepare = PrepareToInstall();
-        Assert.Contains("'stop RdpManagerVpnClient'", prepare);
+        Assert.Contains("#include \"servizio.iss\"", Section("Code"));
+        Assert.Contains("Result := PrepareService;", PrepareToInstall());
+        Assert.Contains("#define ServiceName \"RdpManagerVpnClient\"", Service);
+        var prepare = Function(Service, "function PrepareService");
+        Assert.Contains("RunSc('stop {#ServiceName}')", prepare);
         // il servizio del tunnel integrato di RdpManager non si tocca qui (lo ferma solo --importa-rdpmanager)
-        Assert.DoesNotMatch(new Regex(@"stop RdpManagerVpn['\s]"), prepare);
-        Assert.Contains("taskkill", prepare);
+        Assert.DoesNotMatch(new Regex(@"stop RdpManagerVpn['\s]"), Service + PrepareToInstall());
+    }
+
+    [Fact]
+    public void Prima_di_installare_aspetta_il_servizio_fermo_davvero_e_chiude_solo_le_icone()
+    {
+        var prepare = Function(Service, "function PrepareService");
+        // si aspetta STOPPED (prima bastava che non fosse più STOP_PENDING, e un servizio ancora acceso finiva ucciso)
+        Assert.Contains("while not ServiceStateIs('STOPPED') do", prepare);
+        Assert.Contains("#define StopWaitSeconds \"90\"", Service);
+        // se non si ferma, l'installazione si annulla senza toccare i file: il servizio non si uccide mai
+        Assert.Contains("Result := 'Il servizio di marshmelloVPN non si ferma", prepare);
+        Assert.Contains("RunHidden('{#TaskkillExe}', '/F /FI \"SESSION ne 0\" /IM {#AppExe}')", prepare);
+        Assert.Single(Regex.Matches(Service, Regex.Escape("RunHidden('{#TaskkillExe}'")));
+        Assert.DoesNotContain("SERVICES eq", Service);
+        Assert.DoesNotMatch(new Regex(@"/F /IM"), Service + PrepareToInstall());
+        // acceso o no prima di fermarlo: alla fine riparte con --manuale se lo era
+        Assert.Contains("ServiceWasRunning := ServiceStateIs('RUNNING') or ServiceStateIs('START_PENDING');", prepare);
+        Assert.Contains("Result := ' --manuale'", Function(Service, "function ServiceStartArgs"));
+    }
+
+    [Fact]
+    public void Installazione_non_conclusa_rimette_il_servizio_come_era_e_riapre_le_icone()
+    {
+        Assert.Contains("RestoreServiceIfUnfinished;", Function(Iss, "procedure DeinitializeSetup"));
+        Assert.Contains("if CurStep = ssDone then", Function(Iss, "procedure CurStepChanged"));
+        var restore = Function(Service, "procedure RestoreServiceIfUnfinished");
+        Assert.Contains("if InstallDone or not (ServiceStopAsked or TraysClosed) then", restore);
+        Assert.Contains("RunSc('start {#ServiceName} --manuale')", restore);
+        Assert.Contains("WriteReopenRequest", restore);  // il servizio riapre le icone in tutte le sessioni
+        Assert.Contains("'--riapri'", restore);          // e l'installer in quella di chi installa
+        Assert.Contains("'ripristino'", Function(Service, "procedure WriteReopenRequest"));
+        Assert.Equal("ripristino", RdpManagerVpn.ServiceUpdater.RestoreText);
+        Assert.Contains("riapri-icone.txt", Service);
+        Assert.Equal("riapri-icone.txt", MarshmelloVpn.Core.RemoteUpdate.ReopenFileName);
+        Assert.Equal("--riapri", RdpManagerVpn.Program.ReopenArg);
+    }
+
+    [Fact]
+    public void La_richiesta_di_riaprire_le_icone_scritta_dall_installer_la_legge_il_servizio()
+    {
+        // il formato di WriteReopenRequest (ora UTC dal sistema, «\n», «ripristino»): lo stesso letto da ReopenTraysIfUpdated
+        Assert.Contains("Format('%.4d-%.2d-%.2dT%.2d:%.2d:%.2dZ', [T.Year, T.Month, T.Day, T.Hour, T.Minute, T.Second])", Service);
+        Assert.Contains("Stamp + #10 + 'ripristino'", Service);
+        var written = "2026-12-16T16:49:26Z\nripristino"; // com'è uscito dall'installer di prova
+        var now = new DateTime(2026, 12, 16, 16, 50, 0, DateTimeKind.Utc);
+        Assert.Equal(RdpManagerVpn.ServiceUpdater.RestoreText,
+            MarshmelloVpn.Core.RemoteUpdate.ReadStamp(written, now, MarshmelloVpn.Core.RemoteUpdate.ReopenMaxAge));
     }
 
     [Fact]
     public void Dopo_l_installazione_il_servizio_si_riavvia_tranne_con_MIGRA()
     {
         var run = Section("Run");
-        Assert.Contains("Parameters: \"--installa-servizio\"; Check: not IsMigration;", run);
+        Assert.Contains("Parameters: \"--installa-servizio{code:ServiceStartArgs}\"; Check: not IsMigration;", run);
         Assert.Contains("Parameters: \"--installa-servizio --senza-avvio\"; Check: IsMigration;", run);
         Assert.Contains("Result := ExpandConstant('{param:MIGRA|0}') = '1';", Iss);
     }

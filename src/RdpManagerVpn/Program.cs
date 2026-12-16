@@ -14,6 +14,11 @@ internal static class Program
     internal const string ApplyProfileArg = "--applica-profilo";
     internal const string ImportArg = "--importa-rdpmanager";
     internal const string AfterUpdateArg = "--dopo-aggiornamento";
+    /// <summary>
+    /// Icona riaperta dopo un'installazione non conclusa (dall'installer o dal servizio, che la riaccende in tutte le
+    /// sessioni): senza finestre né fumetti, anche con «Avvia con Windows» = no; se c'è già non fa niente.
+    /// </summary>
+    internal const string ReopenArg = "--riapri";
 
     [STAThread]
     private static int Main(string[] args)
@@ -78,6 +83,7 @@ internal static class Program
         bool atLogon = args.Any(a => a.Equals(TrayAutoStart.Argument, StringComparison.OrdinalIgnoreCase));
         // riaperta dall'installer dopo un aggiornamento silenzioso: niente finestra, solo un fumetto
         bool afterUpdate = args.Any(a => a.Equals(AfterUpdateArg, StringComparison.OrdinalIgnoreCase));
+        bool reopen = args.Any(a => a.Equals(ReopenArg, StringComparison.OrdinalIgnoreCase));
 
         using var single = new Mutex(true, @"Local\RdpManagerVPN.Tray", out bool first);
         if (!first)
@@ -85,7 +91,7 @@ internal static class Program
             // l'icona c'è già: aperto dall'utente (menu Start, RdpManager) si chiede all'icona di mostrare la plancia
             if (sendFiles is { Count: > 0 })
                 SendToSignal.TrySignal(); // la richiesta è già scritta: l'icona apre «Invia a…»
-            else if (!atLogon && !afterUpdate)
+            else if (!atLogon && !afterUpdate && !reopen)
                 PlanciaSignal.TrySignal();
             return 0;
         }
@@ -98,7 +104,7 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
         // partita da «Invia a»: niente plancia, l'icona apre da sola la finestra «Invia a…» con la richiesta appena scritta
         bool forSend = sendFiles is { Count: > 0 };
-        Application.Run(new TrayApp(programData, exePath, atLogon || forSend ? TrayStart.Silent : afterUpdate ? TrayStart.AfterUpdate : TrayStart.OpenPlancia));
+        Application.Run(new TrayApp(programData, exePath, atLogon || forSend || reopen ? TrayStart.Silent : afterUpdate ? TrayStart.AfterUpdate : TrayStart.OpenPlancia));
         return 0;
     }
 
@@ -123,20 +129,40 @@ internal static class Program
             var installer = new ClientServiceInstaller(new ProcessCommandRunner());
             if (args[0].Equals(InstallArg, StringComparison.OrdinalIgnoreCase))
             {
-                ClientServiceInstaller.PrepareDataDirectory(ClientPaths.DataDirectory(programData));
-                installer.Install(exePath);
-                // il servizio parte subito: con «Avvia con Windows» = no non accende nulla, si accende con «Connetti».
+                void Log(string line) => ServiceLog.Append(ClientPaths.Log(programData), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Installazione: {line}");
+                try
+                {
+                    ClientServiceInstaller.PrepareDataDirectory(ClientPaths.DataDirectory(programData));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log("permessi della cartella dei dati non sistemati: " + ex.Message); // il servizio si avvia lo stesso
+                }
+                // un comando di sc che non riesce si scrive nel registro e il servizio si avvia lo stesso: prima l'aggiornamento
+                // si fermava qui e lasciava la VPN spenta
+                var failed = installer.TryInstall(exePath);
+                foreach (var line in failed)
+                    Log(line);
+                // il servizio parte subito. «--manuale» (l'installer, se prima dell'aggiornamento era acceso): come «Connetti»,
+                // anche con «Avvia con Windows» = no. Senza: decidono le impostazioni e il segno «acceso dall'utente».
                 // «--senza-avvio» (installer con /MIGRA=1): non si accende, prima deve fermarsi il tunnel di RdpManager.
                 if (!args.Skip(1).Any(a => a.Equals(NoStartArg, StringComparison.OrdinalIgnoreCase)))
                 {
+                    bool manual = args.Skip(1).Any(a => a.Equals(ServicePolicy.ManualArgument, StringComparison.OrdinalIgnoreCase));
                     try
                     {
-                        new MarshmelloVpn.Tunnel.ScControl().Start(ClientPaths.ServiceName); // senza «--manuale»: decidono le impostazioni
+                        if (manual)
+                            ServiceStarter.StartManual(ClientPaths.ServiceName);
+                        else
+                            new MarshmelloVpn.Tunnel.ScControl().Start(ClientPaths.ServiceName);
                     }
-                    catch (InvalidOperationException)
+                    catch (InvalidOperationException ex)
                     {
+                        Log("il servizio non si avvia: " + ex.Message);
                     }
                 }
+                if (failed.Count > 0)
+                    return 2;
             }
             else
             {

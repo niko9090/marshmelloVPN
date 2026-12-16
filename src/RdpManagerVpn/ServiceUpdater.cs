@@ -164,11 +164,22 @@ internal sealed class ServiceUpdater(string programData, string exeDirectory, Ac
         {
             return;
         }
-        if (RemoteUpdate.ReadStamp(content, DateTime.UtcNow, RemoteUpdate.ReopenMaxAge) is null)
+        if (RemoteUpdate.ReadStamp(content, DateTime.UtcNow, RemoteUpdate.ReopenMaxAge) is not { } text)
             return;
+        if (text == RestoreText)
+        {
+            // l'installazione non è arrivata in fondo e l'installer ha rimesso il servizio come era: le icone tornano senza
+            // il fumetto «aggiornata»
+            var reopened = SessionLauncher.LaunchInUserSessions(exePath, Program.ReopenArg, log);
+            log($"Installazione non conclusa: resta la versione {AppInfo.VersionText}, icona riaperta in {reopened} sessioni.");
+            return;
+        }
         var started = SessionLauncher.LaunchInUserSessions(exePath, Program.AfterUpdateArg, log);
         log($"Aggiornato a {AppInfo.VersionText} da un altro dispositivo: icona riaperta in {started} sessioni.");
     }
+
+    /// <summary>Il testo che l'installer scrive in riapri-icone.txt quando rimette il servizio dopo un'installazione non conclusa.</summary>
+    public const string RestoreText = "ripristino";
 
     private static void TryDelete(string path)
     {

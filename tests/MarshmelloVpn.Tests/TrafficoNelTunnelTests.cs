@@ -282,12 +282,18 @@ public sealed class TrafficoNelTunnelTests
     }
 
     [Fact]
-    public void RiconnettiDaSoloSpento_NessunControllo()
+    public void VecchioRiconnettiSpento_IlControlloSiFaLoStesso()
     {
-        var rig = new Rig(ConfWithLan()) { Settings = new ClientSettings { RiconnettiDaSolo = false } };
-        rig.Run(120);
-        Assert.Equal([Public], rig.Hosts);
-        Assert.Empty(rig.Probes);
+        // fino alla 2.10.1 con «Riconnetti da solo» spento il tunnel muto restava muto per sempre; il valore ora si ignora
+        var rig = new Rig(ConfWithLan())
+        {
+            TrafficOn = h => h == Bridge,
+            Settings = ClientSettings.Load("impostazioni.json", _ => "{ \"RiconnettiDaSolo\": false }"),
+        };
+        rig.Run(60);
+        Assert.Equal([Public, Bridge], rig.Hosts);
+        Assert.NotEmpty(rig.Probes);
+        Assert.True(rig.Sup.LastStatus!.ViaHttps);
     }
 
     [Fact]

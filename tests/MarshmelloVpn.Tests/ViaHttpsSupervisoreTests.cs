@@ -818,11 +818,52 @@ public sealed class ViaHttpsSupervisoreTests
     }
 
     [Fact]
-    public void SenzaRiconnessioneDaSolo_NonSiCambiaModo()
+    public void ColVecchioRiconnettiSpento_IlGiroDeiModiArrivaLoStessoAlRelay()
     {
-        var rig = new Rig(ConfWithLan(), Elsewhere) { Settings = new ClientSettings { RiconnettiDaSolo = false } };
+        // al lavoro con l'UDP bloccato: fino alla 2.10.1, con «Riconnetti da solo» spento, il tunnel restava sul primo modo
+        // per sempre. Dalla 2.10.2 il valore vecchio nelle impostazioni si ignora (senza errori)
+        var rig = new Rig(ConfWithLan(), Elsewhere)
+        {
+            AnswersOn = h => h == Bridge,
+            Settings = ClientSettings.Load("impostazioni.json", _ => "{ \"RiconnettiDaSolo\": false }"),
+        };
         rig.Run(120);
-        Assert.Equal([Public], rig.Hosts);
+        Assert.Equal([Public, Bridge], rig.Hosts);
+        Assert.Single(rig.Bridges);
+        Assert.True(rig.Sup.LastStatus!.ViaHttps);
+        Assert.NotNull(rig.Sup.LastStatus.LastHandshakeUtc);
+    }
+
+    private const string NotAcceptedLine = "Il server risponde via HTTPS ma non accetta il collegamento di questo PC: forse il PC è stato "
+                                           + "tolto dalla rete. Lo rimette la riconferma dell'icona, con l'account; intanto continuo a riprovare.";
+
+    [Fact]
+    public void RelayCollegatoSenzaHandshake_IlServerNonAccettaIlPc_UnaRigaSolaENelloStato()
+    {
+        // il PC tolto dal server: il relay arriva al server (HTTPS), ma WireGuard non risponde a una chiave che non conosce più
+        var rig = new Rig(ConfWithLan(), Elsewhere);
+        rig.Run(600);
+        Assert.Contains(Bridge, rig.Hosts);
+        Assert.True(rig.Hosts.Count(h => h == Bridge) >= 2); // il giro dei modi continua
+        Assert.Single(rig.Log, l => l == NotAcceptedLine);
+        Assert.True(rig.Sup.LastStatus!.NotAccepted);
+        Assert.Contains("nonaccettato=1", rig.Sup.LastStatus.Format());
+        Assert.True(VpnStatus.Parse(rig.Sup.LastStatus.Format())!.NotAccepted);
+
+        rig.AnswersOn = h => h == Bridge;                    // la riconferma lo rimette: il server risponde di nuovo
+        rig.Run(300);
+        Assert.NotNull(rig.Sup.LastStatus!.LastHandshakeUtc);
+        Assert.False(rig.Sup.LastStatus.NotAccepted);
+        Assert.DoesNotContain("nonaccettato", rig.Sup.LastStatus.Format());
+    }
+
+    [Fact]
+    public void RelayCheNonSiCollega_NonVuolDireServerCheNonAccetta()
+    {
+        var rig = new Rig(ConfWithLan(), Elsewhere) { RelayMissing = HttpStatusCode.NotFound };
+        rig.Run(600);
+        Assert.DoesNotContain(rig.Log, l => l == NotAcceptedLine);
+        Assert.False(rig.Sup.LastStatus?.NotAccepted ?? false);
     }
 
     [Fact]

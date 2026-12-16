@@ -7,8 +7,8 @@ dal PC dell'assistenza si raggiunge in desktop remoto anche quando il PC è fuor
 - un **servizio Windows** («marshmelloVPN», nome tecnico `RdpManagerVpnClient`) tiene acceso il tunnel con il driver
   ufficiale **wireguard-nt** (firmato WireGuard LLC), anche prima dell'accesso dell'utente, e lo ricrea da solo se cade;
 - un'**icona nell'area di notifica** a forma di marshmallow mostra lo stato con la faccia (felice: collegata; triste: c'è
-  un problema; addormentato: spenta) e ha nel menu Connetti/Disconnetti, «Avvia con Windows», «Riconnetti da solo se
-  cade», «Collegamento sempre via HTTPS», «Carica file di configurazione…» e «Cerca aggiornamenti»;
+  un problema; addormentato: spenta) e ha nel menu Connetti/Disconnetti, «Avvia con Windows», «Collegamento sempre
+  via HTTPS», «Carica file di configurazione…» e «Cerca aggiornamenti». La VPN accesa si riconnette sempre da sola;
 - **collegamento di riserva via HTTPS**: se la rete blocca WireGuard (certi firewall aziendali lo riconoscono e lo
   fermano), il tunnel passa da solo dentro una connessione HTTPS verso il server di sincronizzazione e lo stato dice «via
   HTTPS». Serve il server rdpm-sync 1.3.0 o più nuovo; con un server più vecchio tutto funziona come prima;

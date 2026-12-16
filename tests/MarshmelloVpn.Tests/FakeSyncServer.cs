@@ -147,6 +147,7 @@ public sealed partial class FakeSyncServer : IAsyncDisposable
         });
         _app.MapPost("/v1/vpn/devices", Devices);
         _app.MapGet("/v1/vpn/overview", Overview);
+        _app.MapGet("/v1/vpn/devices", AccountDevices);
         MapFiles();
         MapWeb();
     }
@@ -269,6 +270,19 @@ public sealed partial class FakeSyncServer : IAsyncDisposable
             if (!used.Contains($"10.66.0.{i}"))
                 return $"10.66.0.{i}/32";
         throw new InvalidOperationException("rete piena");
+    }
+
+    /// <summary><c>GET /v1/vpn/devices</c>: i PC dell'account del token, con la chiave pubblica (come il server vero).</summary>
+    private IResult AccountDevices(HttpRequest req)
+    {
+        string? account;
+        lock (_lock) account = _tokens.GetValueOrDefault(Bearer(req) ?? "");
+        if (account is null)
+            return Error(HttpStatusCode.Unauthorized, "unauthorized", "Token mancante o scaduto.");
+        lock (_lock)
+            return Results.Json(_peers.Where(p => p.Account == account)
+                .Select(p => new { name = p.Name, address = p.Address.Split('/')[0], publicKey = p.PublicKey, createdUtc = DateTime.UtcNow })
+                .ToList());
     }
 
     private IResult Overview(HttpRequest req)

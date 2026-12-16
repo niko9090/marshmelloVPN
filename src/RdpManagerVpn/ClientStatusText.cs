@@ -13,7 +13,7 @@ public static class ClientStatusText
         {
             TunnelState.Acceso when details is { ServerNotFound: true } && nowUtc - details.UpdatedUtc < ServerNotFoundFresh => ServerNotFound,
             TunnelState.Acceso => details?.LastHandshakeUtc is { } hs
-                ? (nowUtc - hs < ServicePolicy.HandshakeTimeout ? "Connesso" : "Server non raggiungibile")
+                ? (VpnStatus.HandshakeAge(hs, nowUtc) < ServicePolicy.HandshakeTimeout ? "Connesso" : "Server non raggiungibile")
                 : details is not null && details.ServerUnreachable(nowUtc, ServicePolicy.NoContactGrace, ServicePolicy.HandshakeTimeout)
                     ? "Non collegato: il server non risponde"
                     : "Connessione in corso…",

@@ -48,7 +48,7 @@ internal sealed class NetworkWatcher
     public async Task TickAsync(CancellationToken ct = default)
     {
         _net.Reload();
-        if (!_net.Account.SignedIn || DateTime.UtcNow - _lastLoadUtc < Interval - TimeSpan.FromSeconds(15))
+        if (!_net.Account.SignedIn || SteadyClock.UtcNow - _lastLoadUtc < Interval - TimeSpan.FromSeconds(15))
             return;
         try
         {
@@ -63,7 +63,7 @@ internal sealed class NetworkWatcher
 
     internal void Process(IReadOnlyList<VpnDashboardDevice> devices)
     {
-        _lastLoadUtc = DateTime.UtcNow;
+        _lastLoadUtc = SteadyClock.UtcNow;
         var rows = VpnDashboardModel.FromDevices(devices, DateTimeOffset.UtcNow).Rows;
         Rows = rows;
         WriteNames(rows);

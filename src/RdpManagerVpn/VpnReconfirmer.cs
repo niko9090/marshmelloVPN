@@ -22,6 +22,15 @@ namespace RdpManagerVpn;
 /// con la stessa chiave. Un profilo importato da file senza account, o un PC che il server elenca come messo a mano in
 /// wg0.conf, non si riconferma mai: il server lo prenderebbe per un PC nuovo.
 /// </para>
+/// <para>
+/// Il controllo dell'elenco (dalla 2.10.2): all'avvio dell'icona (dopo un minuto) e poi ogni 15 minuti l'icona legge i PC
+/// dell'account (<c>GET /v1/vpn/devices</c>, con le chiavi pubbliche) e guarda se la chiave di questo PC c'è ancora. Se
+/// manca (PC tolto per inattività o dalla plancia) la riconferma parte subito e lo rimette. Il controllo si fa anche subito
+/// quando il servizio scrive nello stato che il server risponde via HTTPS ma non accetta questo PC (<c>nonaccettato=1</c>).
+/// Se il server non accetta il PC e la riconferma non può rimetterlo (nessun account, password che non vale più, PC che non
+/// risulta dell'account), una volta sola l'icona chiede di accedere di nuovo (<see cref="NotInNetworkText"/>). Il servizio
+/// da solo non chiede niente al server: senza icona non ci sono controlli.
+/// </para>
 /// </summary>
 internal sealed class VpnReconfirmer
 {
@@ -35,6 +44,9 @@ internal sealed class VpnReconfirmer
     /// insieme alla prima riconferma): si riguarda dopo poco, senza rete.
     /// </summary>
     public static readonly TimeSpan NotReadyRetry = TimeSpan.FromSeconds(10);
+
+    /// <summary>L'avviso, una volta sola, quando il PC non è più nella rete e la riconferma non lo può rimettere.</summary>
+    public const string NotInNetworkText = "Questo PC non è più nella rete: accedi di nuovo per rimetterlo";
 
     /// <summary>Il segno salvato: la chiave pubblica di questo PC è un PC dell'account (server, utente) con questo nome.</summary>
     internal sealed record State(string PublicKey, string Server, string User, string Name);
@@ -54,6 +66,13 @@ internal sealed class VpnReconfirmer
     private bool _running;
     private bool? _manualListed; // null = elenco dei PC non ancora letto: non si sa se il PC è messo a mano
     private string? _lastLogKey;  // l'ultima riga scritta, per non ripeterla a ogni giro
+    private readonly Func<CancellationToken, Task<IReadOnlyList<string>>>? _accountKeys;
+    private readonly Func<bool>? _notAccepted;
+    private readonly Action? _notInNetwork;
+    private DateTime _checkDueUtc;   // il prossimo controllo dell'elenco dei PC dell'account
+    private bool _refusedSeen;       // l'ultimo stato del servizio diceva «il server non accetta questo PC»
+    private bool _missingNow;        // il controllo ha appena visto che la chiave manca: la riconferma che segue la rimette
+    private bool _told;              // l'avviso «non è più nella rete» è già stato mostrato (fino a quando la VPN torna)
 
     /// <param name="identity">La parte pubblica del profilo (null = profilo non completo o non protetto).</param>
     /// <param name="account">L'account dell'icona, null se non c'è o se la password salvata non vale più.</param>
@@ -61,9 +80,17 @@ internal sealed class VpnReconfirmer
     /// <param name="request">Nome, chiave pubblica e indirizzo → profilo dal server (con un nuovo accesso se il token è scaduto).</param>
     /// <param name="workFolder">Cartella privata dell'utente: il segno (<see cref="StateFileName"/>) e vpn.json.</param>
     /// <param name="changePath">Dove lasciare al servizio l'indirizzo nuovo (indirizzo-nuovo.txt).</param>
+    /// <param name="accountKeys">Le chiavi pubbliche dei PC dell'account (<c>GET /v1/vpn/devices</c>); null = nessun controllo.</param>
+    /// <param name="notAccepted">Lo stato del servizio dice che il server risponde via HTTPS ma non accetta questo PC.</param>
+    /// <param name="notInNetwork">Mostra l'avviso <see cref="NotInNetworkText"/> col pulsante per accedere (una volta sola).</param>
     public VpnReconfirmer(Func<DateTime> now, Func<VpnPcIdentity?> identity, Func<VpnAccount?> account, Func<bool> tunnelUp,
-        Func<string, string, string, CancellationToken, Task<VpnGrant>> request, string workFolder, string changePath, Action<string> log)
+        Func<string, string, string, CancellationToken, Task<VpnGrant>> request, string workFolder, string changePath, Action<string> log,
+        Func<CancellationToken, Task<IReadOnlyList<string>>>? accountKeys = null, Func<bool>? notAccepted = null,
+        Action? notInNetwork = null)
     {
+        _accountKeys = accountKeys;
+        _notAccepted = notAccepted;
+        _notInNetwork = notInNetwork;
         _now = now;
         _identity = identity;
         _account = account;
@@ -74,7 +101,11 @@ internal sealed class VpnReconfirmer
         _changePath = changePath;
         _log = log;
         _dueUtc = now() + FirstDelay;
+        _checkDueUtc = _dueUtc;
     }
+
+    /// <summary>Quando tocca al prossimo controllo dell'elenco dei PC dell'account.</summary>
+    public DateTime CheckDueUtc => _checkDueUtc;
 
     /// <summary>Quando tocca alla prossima riconferma.</summary>
     public DateTime DueUtc => _dueUtc;
@@ -130,13 +161,171 @@ internal sealed class VpnReconfirmer
             SaveState(new State(id.PublicKey, account.ServerUrl, account.Username, VpnProvisioning.SafeName(row.Name)));
     }
 
-    /// <summary>Il giro del timer dell'icona: se è ora, una riconferma. Mai un'eccezione.</summary>
+    /// <summary>Il giro del timer dell'icona: se è ora, il controllo dell'elenco e poi la riconferma. Mai un'eccezione.</summary>
     public async Task TickAsync(CancellationToken ct = default)
     {
         var t = _now();
-        if (_running || t < _dueUtc)
+        if (_running)
+            return;
+        bool refused = Safe(_notAccepted);
+        if (refused && !_refusedSeen)
+            _checkDueUtc = t; // il servizio dice che il server non accetta questo PC: si guarda subito l'elenco
+        _refusedSeen = refused;
+        if (Safe(_tunnelUp))
+            _told = false; // la VPN va: un'altra volta l'avviso può tornare
+        bool checkDue = _accountKeys is not null && t >= _checkDueUtc;
+        if (!checkDue && t < _dueUtc)
             return;
         _running = true;
+        try
+        {
+            if (checkDue)
+                await CheckDueAsync(t, refused, ct);
+            if (t >= _dueUtc)
+                await ReconfirmDueAsync(t, ct);
+        }
+        finally
+        {
+            _missingNow = false;
+            _running = false;
+        }
+    }
+
+    private static bool Safe(Func<bool>? read)
+    {
+        try
+        {
+            return read?.Invoke() == true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Il controllo dell'elenco, con i suoi tempi: ogni 15 minuti, o dopo 10 secondi se non si può ancora fare.</summary>
+    private async Task CheckDueAsync(DateTime t, bool refused, CancellationToken ct)
+    {
+        bool done = false;
+        try
+        {
+            done = await CheckPresenceAsync(refused, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // l'icona si chiude
+        }
+        catch (Exception ex)
+        {
+            done = true;
+            LogOnce("controllo:" + ex.GetType().Name, $"Controllo dell'elenco dei PC non riuscito: {ex.Message} Riprovo fra 15 minuti.");
+        }
+        _checkDueUtc = t + (done ? Interval : NotReadyRetry);
+    }
+
+    /// <summary>
+    /// Guarda se la chiave di questo PC è ancora fra i PC dell'account. Manca: riconferma subito (se è un PC dell'account),
+    /// altrimenti l'avviso per accedere. Vero se il controllo è fatto (riuscito o no), falso se non si può ancora fare.
+    /// </summary>
+    internal async Task<bool> CheckPresenceAsync(bool refused, CancellationToken ct = default)
+    {
+        if (SafeIdentity() is not { } id)
+            return false;
+        if (_account() is not { } account)
+        {
+            // nessun account usabile (mai fatto l'accesso, o uscito): l'elenco non si legge. Se il servizio vede che il server
+            // non accetta il PC, la riconferma che lo rimetterebbe ha bisogno dell'account
+            if (refused && KnownToAnAccount(id))
+                Tell("Il server non accetta più questo PC e senza account non posso rimetterlo con la riconferma.");
+            else if (refused)
+                LogOnce("rifiutato-senza-account", "Il server non accetta più questo PC, e il suo profilo non viene da un account: "
+                                                   + "serve un profilo nuovo da chi gestisce il server.");
+            return true;
+        }
+        if (_manualListed is null)
+            return false; // l'elenco di tutti i PC non è ancora arrivato: non si sa se il PC è messo a mano nel server
+        IReadOnlyList<string> keys;
+        try
+        {
+            keys = await _accountKeys!(ct);
+        }
+        catch (PasswordChangedException ex)
+        {
+            LogOnce("password", "Controllo dell'elenco dei PC sospeso: " + ex.Message);
+            if (refused)
+                Tell("Il server non accetta più questo PC e la password salvata non vale più: non posso rimetterlo con la riconferma.");
+            return true;
+        }
+        catch (SyncServerException ex)
+        {
+            LogOnce($"controllo-server:{(int)ex.Status}:{ex.Code}",
+                $"Controllo dell'elenco dei PC non riuscito ({(int)ex.Status} {ex.Code}: {Explain(ex)}): riprovo fra 15 minuti.");
+            return true;
+        }
+        catch (Exception ex) when (ex is SyncUnreachableException or HttpRequestException
+                                       || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            LogOnce("controllo-rete", "Controllo dell'elenco dei PC non riuscito: il server non è raggiungibile. Riprovo fra 15 minuti.");
+            return true;
+        }
+        if (keys.Contains(id.PublicKey, StringComparer.Ordinal))
+        {
+            _told = false;
+            return true;
+        }
+        if (_manualListed == true)
+            return true; // messo a mano in wg0.conf: non è di nessun account, non manca a nessuno
+        if (NameFor(id, account) is not null)
+        {
+            // tolto dal server (PC inattivi, eliminato dalla plancia): la riconferma lo rimette, subito
+            _log("Questo PC non è più nell'elenco dei PC dell'account (tolto dal server): lo rimetto subito con la riconferma.");
+            _lastLogKey = null;
+            _missingNow = true;
+            _dueUtc = DateTime.MinValue;
+            return true;
+        }
+        LogOnce("controllo-altro", $"Questo PC non è nell'elenco dei PC dell'account {account.Username} e non risulta suo: non posso rimetterlo con la riconferma.");
+        if (refused)
+            Tell("Il server non accetta più questo PC e non è fra i PC dell'account.");
+        return true;
+    }
+
+    /// <summary>La chiave di questo PC viene da un account: il segno della riconferma o il profilo nato dalla registrazione.</summary>
+    private bool KnownToAnAccount(VpnPcIdentity id)
+    {
+        if (LoadState() is { } state && state.PublicKey == id.PublicKey)
+            return true;
+        try
+        {
+            return File.Exists(_profilePath) && VpnProfile.Load(_profilePath) is { LanEndpointAsked: true } profile
+                   && profile.PublicKey == id.PublicKey;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or FormatException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>L'avviso per accedere di nuovo, una volta sola (finché la VPN non torna), con una riga nel registro.</summary>
+    private void Tell(string why)
+    {
+        if (_told)
+            return;
+        _told = true;
+        _log(why + " Chiedo di accedere di nuovo.");
+        try
+        {
+            _notInNetwork?.Invoke();
+        }
+        catch (InvalidOperationException)
+        {
+            // l'icona si sta chiudendo
+        }
+    }
+
+    /// <summary>La riconferma, con i suoi tempi: ogni 15 minuti, o dopo 10 secondi se non si può ancora fare.</summary>
+    private async Task ReconfirmDueAsync(DateTime t, CancellationToken ct)
+    {
         bool asked = false;
         try
         {
@@ -156,7 +345,6 @@ internal sealed class VpnReconfirmer
         finally
         {
             _dueUtc = t + (asked ? Interval : NotReadyRetry);
-            _running = false;
         }
     }
 
@@ -192,6 +380,8 @@ internal sealed class VpnReconfirmer
         catch (PasswordChangedException ex)
         {
             LogOnce("password", "Riconferma sospesa: " + ex.Message);
+            if (_missingNow)
+                Tell("Questo PC non è più nella rete e la password salvata non vale più: non posso rimetterlo con la riconferma.");
             return true;
         }
         catch (InvalidOperationException ex)

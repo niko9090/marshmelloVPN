@@ -1101,6 +1101,19 @@ internal sealed class PlanciaForm : Form
         await LoadDevicesAsync(userAsked: !told); // l'esito del cambio resta da leggere (niente «Elenco aggiornato.» sopra)
     }
 
+    /// <summary>
+    /// «Accedi…» dall'avviso «Questo PC non è più nella rete»: il riquadro di accesso, se la plancia lo mostra (nessun
+    /// account, password che non vale più); altrimenti l'accesso con un altro account («Cambia utente»).
+    /// </summary>
+    internal void AskSignIn()
+    {
+        RefreshHeader();
+        if (_accountPanel.Visible)
+            _accountPanel.Select();
+        else
+            _ = SwitchUserDialogAsync();
+    }
+
     private async Task PanelSignInAsync()
     {
         _accountPanel.Error = "";

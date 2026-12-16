@@ -200,7 +200,7 @@ internal sealed class PeerAgent : IDisposable
             {
                 return;
             }
-            var reply = Handle(received.Buffer, DateTime.UtcNow);
+            var reply = Handle(received.Buffer, SteadyClock.UtcNow); // il limite delle accensioni non dipende dall'ora di Windows
             if (reply is null)
                 continue;
             try

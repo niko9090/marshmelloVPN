@@ -489,7 +489,8 @@ public sealed class IndirizzoDelServerTests : IDisposable
     [Fact]
     public void Caso4_NienteDiNiente_SenzaRelay_LaVpnNonSiSpegne_RiprovaOgni30sEACambioDiRete()
     {
-        var rig = new Rig(withRelay: false) { Settings = new ClientSettings { RiconnettiDaSolo = false } }; // neanche senza «Riconnetti da solo»
+        // anche con il vecchio «Riconnetti da solo» spento nelle impostazioni (dalla 2.10.2 si ignora)
+        var rig = new Rig(withRelay: false) { Settings = ClientSettings.Load("impostazioni.json", _ => "{ \"RiconnettiDaSolo\": false }") };
         rig.Run(100);
 
         Assert.All(rig.Ticks, Assert.True); // il servizio non si ferma
@@ -535,9 +536,9 @@ public sealed class IndirizzoDelServerTests : IDisposable
     [Fact]
     public void Caso4_NienteDiNiente_ConRelayCheNonPassa_LaVpnNonSiSpegneMai()
     {
-        // niente DNS e niente proxy: anche il relay non arriva al server. Senza «Riconnetti da solo» la VPN resta comunque
-        // accesa e continua a provare
-        var rig = new Rig(withRelay: true) { Settings = new ClientSettings { RiconnettiDaSolo = false } };
+        // niente DNS e niente proxy: anche il relay non arriva al server. La VPN resta comunque accesa e continua a provare,
+        // anche con il vecchio «Riconnetti da solo» spento nelle impostazioni
+        var rig = new Rig(withRelay: true) { Settings = ClientSettings.Load("impostazioni.json", _ => "{ \"RiconnettiDaSolo\": false }") };
         rig.Run(600);
         Assert.All(rig.Ticks, Assert.True);
         Assert.NotEmpty(rig.Endpoints);
