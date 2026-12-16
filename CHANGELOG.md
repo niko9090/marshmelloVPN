@@ -36,6 +36,16 @@
 - Se il server non fa uscire il traffico su Internet, l'uscita da casa si spegne come prima, ma adesso si riprova dopo
   30 minuti e subito a ogni cambio di rete. Prima restava spenta finché non si toglieva e rimetteva la spunta.
 
+**Il passaggio da RdpManager funziona anche dove WireGuard è bloccato**
+- RdpManager passa a marshmelloVPN anche quando il suo tunnel non funziona da 24 ore, cioè proprio dove l'UDP è bloccato
+  o il DNS filtra il nome del server. Prima l'importazione voleva un contatto col server via UDP entro 30 secondi, e lì
+  non arrivava mai: tornava indietro, al tunnel che non funzionava.
+- Adesso, se l'UDP non risponde, l'importazione aspetta fino a un minuto mentre marshmelloVPN prova il collegamento via
+  HTTPS, e un contatto arrivato da lì vale.
+- Se non risponde niente ma il tunnel di prima non funzionava già, marshmelloVPN resta (con il collegamento via HTTPS, il
+  DNS-over-HTTPS e la riconferma riprova da sola) e nel registro c'è «importata senza handshake: riprovo da sola». Si
+  torna al tunnel di RdpManager solo se quello funzionava.
+
 **L'ora di Windows che salta indietro non blocca più la VPN**
 - Se l'orologio del PC tornava indietro (sincronizzazione, batteria dell'orologio scarica), le attese fra un tentativo e
   l'altro duravano ore. Adesso si contano con un orologio che non torna mai indietro.

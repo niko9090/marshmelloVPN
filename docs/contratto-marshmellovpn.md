@@ -281,15 +281,27 @@ avviarlo e poi esegue `RdpManagerVpn.exe --importa-rdpmanager` (amministratore o
    `RdpManagerVpn`, cancella i vecchi file, avvia `RdpManagerVpnClient`. Fine;
 2. altrimenti, se c'è `%ProgramData%\RdpManager\vpn\RdpManager.conf`: lo copia **così com'è** (anche `LanEndpoint`) in
    `%ProgramData%\RdpManagerVPN\vpn.conf` con permessi solo per SYSTEM e amministratori;
-3. ferma `RdpManagerVpn` e aspetta che sia fermo; **solo dopo** avvia `RdpManagerVpnClient`;
-4. aspetta fino a 30 secondi un handshake in `stato.txt`;
+3. guarda se il tunnel di RdpManager è **sano**: `RdpManagerVpn` acceso e un handshake da meno di 5 minuti nel suo
+   `%ProgramData%\RdpManager\vpn\stato.txt` (la regola di RdpManager per decidere il passaggio). Se è appena ripartito
+   (RdpManager lo riavvia con `--migra` subito prima, e fermandosi cancella `stato.txt`), cioè stato assente o senza
+   handshake con `avviato` da meno di 30 secondi, aspetta il suo primo handshake fino a 30 secondi dall'accensione; ancora
+   niente: non sano. Poi ferma `RdpManagerVpn` e aspetta che sia fermo; **solo dopo** avvia `RdpManagerVpnClient`;
+4. aspetta un handshake in `stato.txt`, in UDP o via HTTPS (`viahttps=1`): fino a 30 secondi e, se non arriva, dalla 2.10.2
+   fino a 60 secondi in tutto, mentre il servizio prova il giro dei modi fino al relay (dove l'UDP è bloccato l'handshake
+   arriva da lì);
 5. riuscito: cancella il servizio `RdpManagerVpn`, `RdpManager.conf`, `installato.sha256`, `stato.txt` e
    `ingresso\RdpManager.conf` di `%ProgramData%\RdpManager\vpn`, scrive `migrato.txt`;
-6. non riuscito: ferma `RdpManagerVpnClient`, toglie il `vpn.conf` copiato (così non riparte da solo al riavvio), riavvia
-   `RdpManagerVpn` se prima era acceso, scrive `migrazione-fallita.txt`.
+6. nessun handshake col tunnel di RdpManager **sano**: ferma `RdpManagerVpnClient`, toglie il `vpn.conf` copiato (così non
+   riparte da solo al riavvio), riavvia `RdpManagerVpn`, scrive `migrazione-fallita.txt`;
+7. nessun handshake col tunnel di RdpManager **non sano** (dalla 2.10.2; RdpManager fa il passaggio anche dopo 24 ore di
+   tunnel non sano, cioè proprio dove l'UDP è bloccato o il DNS filtra il nome): non si torna a una configurazione che non
+   funziona. Si tiene marshmelloVPN accesa, che riprova da sola (relay, DNS-over-HTTPS, riconferma), e si fa come al passo
+   5, con `migrato.txt` che dice `motivo=importata senza handshake: …` e la riga «importata senza handshake: riprovo da
+   sola» nel registro. Gli errori prima dell'attesa (profilo che non si legge o non si copia, servizio che non si ferma o
+   non parte) tornano sempre indietro come al passo 6, e `RdpManagerVpn` si riavvia solo se era acceso.
 
-I due tunnel non sono mai accesi insieme. Codice di uscita del comando: `0` riuscito o già a posto, `1` non riuscito (stato
-di prima ripristinato), `3` niente da importare, `5` senza diritti di amministratore.
+I due tunnel non sono mai accesi insieme. Codice di uscita del comando: `0` riuscito (anche senza handshake, passo 7) o già
+a posto, `1` non riuscito (stato di prima ripristinato), `3` niente da importare, `5` senza diritti di amministratore.
 
 Esito in `%ProgramData%\RdpManagerVPN\` (ogni tentativo cancella l'esito precedente), righe `chiave=valore` con `\r\n`:
 

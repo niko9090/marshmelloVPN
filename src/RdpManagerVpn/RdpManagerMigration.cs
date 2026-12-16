@@ -63,6 +63,11 @@ public enum MigrationOutcome
 {
     /// <summary>Tunnel di RdpManager importato: marshmelloVPN collegato, vecchio servizio e vecchi file tolti.</summary>
     Migrated,
+    /// <summary>
+    /// Importato senza handshake (dalla 2.10.2): il tunnel di RdpManager non era sano già prima, quindi non si torna a una
+    /// configurazione che non funziona. marshmelloVPN resta accesa e riprova da sola; vecchio servizio e vecchi file tolti.
+    /// </summary>
+    MigratedWithoutHandshake,
     /// <summary>marshmelloVPN aveva già il suo profilo: tolti solo il vecchio servizio e i vecchi file.</summary>
     AlreadyConfigured,
     /// <summary>Niente da importare (nessun tunnel di RdpManager su questo PC).</summary>
@@ -73,10 +78,10 @@ public enum MigrationOutcome
 
 public sealed record MigrationResult(MigrationOutcome Outcome, string Message)
 {
-    /// <summary>Codice di uscita del comando: 0 riuscito (o già a posto), 1 non riuscito, 3 niente da importare.</summary>
+    /// <summary>Codice di uscita del comando: 0 riuscito (anche senza handshake, o già a posto), 1 non riuscito, 3 niente da importare.</summary>
     public int ExitCode => Outcome switch
     {
-        MigrationOutcome.Migrated or MigrationOutcome.AlreadyConfigured => 0,
+        MigrationOutcome.Migrated or MigrationOutcome.MigratedWithoutHandshake or MigrationOutcome.AlreadyConfigured => 0,
         MigrationOutcome.NothingToImport => 3,
         _ => 1,
     };
@@ -107,14 +112,42 @@ public sealed class MigrationPaths(string programData)
 /// <c>RdpManagerVpn.exe --importa-rdpmanager</c> (amministratore o SYSTEM; lo lancia l'installer con /MIGRA=1): porta il tunnel
 /// integrato di RdpManager su marshmelloVPN. Regola fissa: i due tunnel non sono mai accesi insieme. In ordine:
 /// copia del profilo (solo SYSTEM e amministratori), arresto di «RdpManagerVpn», avvio di «RdpManagerVpnClient», attesa
-/// dell'handshake (stato.txt). Riuscito: cancella il vecchio servizio e i vecchi file, scrive migrato.txt. Non riuscito: ferma
-/// marshmelloVPN, toglie il profilo copiato, riaccende il tunnel di RdpManager se era acceso e scrive migrazione-fallita.txt.
+/// dell'handshake (stato.txt; vale anche quello via HTTPS). Riuscito: cancella il vecchio servizio e i vecchi file, scrive
+/// migrato.txt. Nessun handshake: se il tunnel di RdpManager era sano si torna indietro (ferma marshmelloVPN, toglie il profilo
+/// copiato, riaccende il tunnel di RdpManager e scrive migrazione-fallita.txt); se non lo era già prima (RdpManager fa il
+/// passaggio anche dopo 24 ore di tunnel non sano: rete che blocca l'UDP, DNS che filtra il nome) si tiene marshmelloVPN, che ha
+/// relay, DNS-over-HTTPS e riconferma e riprova da sola, invece di tornare a una configurazione che non funziona.
 /// </summary>
 public sealed class RdpManagerMigration(MigrationPaths paths, IServiceOps services, Func<DateTime> utcNow,
     Action<TimeSpan> sleep, Action<string>? log = null)
 {
+    /// <summary>Il primo handshake si aspetta fin qui; di solito arriva in UDP.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Senza handshake dopo <see cref="HandshakeTimeout"/> si aspetta ancora, fino a questo tempo in tutto: intanto il servizio
+    /// prova il giro dei modi fino al collegamento via HTTPS (20 s per modo in UDP, poi il relay). Dove l'UDP è bloccato
+    /// l'handshake arriva dal relay.
+    /// </summary>
+    public TimeSpan RelayTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Il tunnel di RdpManager è sano se è acceso e il suo stato.txt ha un handshake più recente di così: la stessa regola che
+    /// usa RdpManager per decidere il passaggio (<c>VpnMigrationTrigger.HealthyWindow</c>).
+    /// </summary>
+    public static readonly TimeSpan OldHealthyWindow = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Il tunnel di RdpManager appena riacceso (RdpManager lo riavvia con <c>--migra</c> subito prima di lanciare l'importazione,
+    /// e fermandosi cancella il suo stato.txt) ha ancora da fare il primo handshake: lo si aspetta fino a così dalla sua
+    /// accensione, prima di dire che non è sano.
+    /// </summary>
+    public static readonly TimeSpan OldStartGrace = TimeSpan.FromSeconds(30);
+
+    /// <summary>La riga nel registro quando si tiene marshmelloVPN senza handshake.</summary>
+    public const string KeptWithoutHandshakeLog = "Importazione: importata senza handshake: riprovo da sola.";
 
     /// <summary>Scrittura del profilo copiato (nella versione vera: leggibile solo da SYSTEM e amministratori).</summary>
     public Action<string, string> WriteProfile { get; init; } = (path, text) => ClientProfileInstaller.WriteProtected(path, text, protect: true);
@@ -197,6 +230,10 @@ public sealed class RdpManagerMigration(MigrationPaths paths, IServiceOps servic
         }
 
         bool oldWasRunning = oldService && services.Query(MigrationPaths.OldServiceName) is TunnelState.Acceso or TunnelState.InAvvio;
+        bool oldHealthy = OldTunnelHealthy(oldWasRunning); // letto prima di fermarlo: dopo il suo stato.txt non dice più niente
+        Log(oldHealthy
+            ? "Importazione: il tunnel di RdpManager è sano (handshake recente): se marshmelloVPN non si collega si torna a quello."
+            : "Importazione: il tunnel di RdpManager non è sano (spento, o senza handshake da più di 5 minuti): marshmelloVPN si tiene anche senza handshake.");
         try
         {
             if (oldService)
@@ -217,36 +254,98 @@ public sealed class RdpManagerMigration(MigrationPaths paths, IServiceOps servic
             return Fail("il servizio di marshmelloVPN non parte: " + ex.Message, oldWasRunning, newStarted: true);
         }
 
-        if (!WaitForHandshake())
-            return Fail($"nessun handshake col server entro {HandshakeTimeout.TotalSeconds:0} secondi", oldWasRunning, newStarted: true);
+        var connected = WaitForHandshake();
+        if (connected is null && oldHealthy)
+            return Fail($"nessun handshake col server entro {RelayTimeout.TotalSeconds:0} secondi, né in UDP né via HTTPS", oldWasRunning, newStarted: true);
 
         try
         {
+            // anche senza handshake (tunnel di prima non sano): marshmelloVPN resta accesa, e il vecchio servizio non deve
+            // ripartire al prossimo avvio di Windows (mai due tunnel con la stessa chiave)
             if (oldService)
                 services.Delete(MigrationPaths.OldServiceName);
             DeleteOldFiles();
         }
         catch (Exception ex) when (IsExpected(ex))
         {
-            // marshmelloVPN è collegata: il vecchio servizio è fermo e resta solo da togliere. Si segnala ma non si torna indietro.
+            // marshmelloVPN resta: il vecchio servizio è fermo e resta solo da togliere. Si segnala ma non si torna indietro.
             Log("Importazione riuscita, ma pulizia incompleta: " + ex.Message);
         }
-        var message = "Tunnel di RdpManager importato: marshmelloVPN è collegata.";
+        if (connected is null)
+        {
+            const string kept = "importata senza handshake: il tunnel di RdpManager non funzionava già prima (spento, o senza "
+                                + "contatto col server da più di 5 minuti), quindi non torno a quello. marshmelloVPN resta accesa e "
+                                + "riprova da sola (collegamento via HTTPS, DNS-over-HTTPS, riconferma).";
+            WriteDone(kept);
+            Log(KeptWithoutHandshakeLog + " Il tunnel di RdpManager non funzionava già prima: non torno a quello.");
+            return new MigrationResult(MigrationOutcome.MigratedWithoutHandshake, kept);
+        }
+        var message = connected.ViaHttps
+            ? "Tunnel di RdpManager importato: marshmelloVPN è collegata (via HTTPS: la rete blocca WireGuard in UDP)."
+            : "Tunnel di RdpManager importato: marshmelloVPN è collegata.";
         WriteDone(message);
         Log("Importazione: " + message);
         return new MigrationResult(MigrationOutcome.Migrated, message);
     }
 
-    private bool WaitForHandshake()
+    /// <summary>
+    /// Aspetta un handshake di marshmelloVPN (in UDP o via HTTPS): fino a <see cref="HandshakeTimeout"/>, poi, se non c'è,
+    /// fino a <see cref="RelayTimeout"/> in tutto mentre il servizio prova il relay. Lo stato con l'handshake, o null. Il tempo
+    /// si conta con le attese fatte, non con l'ora di Windows (che si può spostare).
+    /// </summary>
+    private VpnStatus? WaitForHandshake()
     {
-        var until = utcNow() + HandshakeTimeout;
+        var waited = TimeSpan.Zero;
+        bool extended = false;
         while (true)
         {
-            if (ReadStatus()?.LastHandshakeUtc is not null)
-                return true;
-            if (utcNow() >= until)
-                return false;
+            if (ReadStatus() is { LastHandshakeUtc: not null } status)
+                return status;
+            if (waited >= RelayTimeout)
+                return null;
+            if (!extended && waited >= HandshakeTimeout)
+            {
+                extended = true;
+                Log($"Importazione: nessun handshake entro {HandshakeTimeout.TotalSeconds:0} secondi (l'UDP non risponde): aspetto il giro "
+                    + $"dei modi col collegamento via HTTPS, fino a {RelayTimeout.TotalSeconds:0} secondi in tutto.");
+            }
             sleep(PollInterval);
+            waited += PollInterval;
+        }
+    }
+
+    /// <summary>
+    /// Il tunnel di RdpManager è sano: acceso e con un handshake da meno di <see cref="OldHealthyWindow"/> nel suo stato.txt.
+    /// Appena riacceso (stato assente, o senza handshake e acceso da meno di <see cref="OldStartGrace"/>) si aspetta il suo
+    /// primo handshake fino a <see cref="OldStartGrace"/>. Spento, o ancora senza handshake: non sano (come per RdpManager).
+    /// Stato che non si legge: sano, cioè come prima della 2.10.2 (senza handshake si torna indietro).
+    /// </summary>
+    private bool OldTunnelHealthy(bool oldWasRunning)
+    {
+        if (!oldWasRunning)
+            return false;
+        var waited = TimeSpan.Zero;
+        while (true)
+        {
+            VpnStatus? status;
+            try
+            {
+                status = File.Exists(paths.OldStatus) ? VpnStatus.Parse(File.ReadAllText(paths.OldStatus)) : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return true;
+            }
+            var now = utcNow();
+            if (status?.LastHandshakeUtc is { } hs)
+                return VpnStatus.HandshakeAge(hs, now) < OldHealthyWindow;
+            bool justStarted = status is null || status.StartedUtc is { } s && now - s < OldStartGrace;
+            if (!justStarted || waited >= OldStartGrace)
+                return false;
+            if (waited == TimeSpan.Zero)
+                Log($"Importazione: il tunnel di RdpManager è appena ripartito: aspetto il suo primo handshake (fino a {OldStartGrace.TotalSeconds:0} secondi) per sapere se è sano.");
+            sleep(PollInterval);
+            waited += PollInterval;
         }
     }
 
