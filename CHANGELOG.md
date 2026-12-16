@@ -1,6 +1,6 @@
 # Novità di marshmelloVPN
 
-## Non pubblicata
+## 2.10.1
 
 **Un DNS che non risponde non spegne più la VPN**
 - Al lavoro il nome del server a volte non si risolve (il DNS aziendale lo filtra, o non risponde). Prima la VPN
