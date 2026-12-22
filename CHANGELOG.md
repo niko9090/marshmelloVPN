@@ -46,6 +46,16 @@
   DNS-over-HTTPS e la riconferma riprova da sola) e nel registro c'è «importata senza handshake: riprovo da sola». Si
   torna al tunnel di RdpManager solo se quello funzionava.
 
+**L'elenco dei PC si vede solo con la VPN accesa**
+- Con la VPN spenta la plancia vedeva lo stesso gli altri PC della rete «in linea»: l'elenco arrivava dal server via
+  Internet, a chiunque avesse un account. Adesso si legge solo dentro la VPN, dall'indirizzo interno del server.
+- A VPN spenta, al posto dell'elenco c'è «L'elenco dei PC si vede solo con la VPN accesa: premi «Connetti».». Il
+  riepilogo in cima resta vuoto e gli avvisi dei PC seguiti non scattano. Appena la VPN si collega, l'elenco torna da solo.
+- «Amministrazione» apre la plancia web dall'indirizzo interno, quindi si preme solo con la VPN accesa («Si apre solo con
+  la VPN accesa»).
+- Accesso, «Cambia utente…», invio dei file e indirizzo del server in casa funzionano come prima, anche a VPN spenta.
+  Funziona già con il server di oggi; con il server nuovo (rdpm-sync 1.6.0) l'elenco da Internet non c'è più.
+
 **L'ora di Windows che salta indietro non blocca più la VPN**
 - Se l'orologio del PC tornava indietro (sincronizzazione, batteria dell'orologio scarica), le attese fra un tentativo e
   l'altro duravano ore. Adesso si contano con un orologio che non torna mai indietro.

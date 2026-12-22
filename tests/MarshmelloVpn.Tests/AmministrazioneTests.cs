@@ -68,9 +68,13 @@ public sealed class AmministrazioneTests : IAsyncLifetime
         return (await http.LoginAsync(state.Username, auth, Pc, ct)).Token;
     }
 
-    private Task<WebAdminResult> OpenAsync() => WebAdmin.OpenAsync(_net.Account, _net.CreateWebLinkAsync, _browser, _log.Add);
+    /// <summary>«Amministrazione» con la VPN collegata: il codice dall'indirizzo dell'account, il browser su quello interno.</summary>
+    private Task<WebAdminResult> OpenAsync() => WebAdmin.OpenAsync(_net.Account, vpnOn: true, _net.CreateWebLinkAsync, _browser, _log.Add);
 
     private string ServerRoot => SyncHttp.NormalizeUrl(_server.Url).TrimEnd('/');
+
+    /// <summary>Il server visto da dentro la VPN: lì si apre la plancia web (rdpm-sync 1.6.0 la dà solo a chi arriva dalla VPN).</summary>
+    private const string InsideRoot = "http://10.66.0.1:8787";
 
     private IReadOnlyList<FakeSyncServer.Request> LinkRequests => _server.Requests.Where(r => r.Path == "/v1/web/link").ToList();
 
@@ -93,7 +97,7 @@ public sealed class AmministrazioneTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Amministrazione_ApreIlBrowser_ConIndirizzoDellAccountEPercorsoDelServer()
+    public async Task Amministrazione_CodiceDallIndirizzoDellAccount_BrowserSullIndirizzoInterno()
     {
         var result = await OpenAsync();
 
@@ -102,15 +106,36 @@ public sealed class AmministrazioneTests : IAsyncLifetime
         Assert.Equal((User, Pc), (link.Account, link.Device)); // token dell'account e nome di questo PC
         Assert.Equal(43, link.Code.Length); // 32 byte in base64url
         var opened = Assert.Single(_browser.Opened);
-        Assert.Equal(ServerRoot + "/vpn/entra?c=" + link.Code, opened.AbsoluteUri);
-        var request = Assert.Single(LinkRequests);
+        Assert.Equal(InsideRoot + "/vpn/entra?c=" + link.Code, opened.AbsoluteUri); // dalla 2.10.2: dentro la VPN
+        var request = Assert.Single(LinkRequests); // il codice invece dall'indirizzo dell'account, che risponde da dove vuoi
         Assert.Equal(("POST", 200, ""), (request.Method, request.Status, request.Body)); // senza corpo
+    }
+
+    [Fact]
+    public async Task VpnSpenta_NienteCodice_NienteBrowser_ColSuggerimento()
+    {
+        int before = _server.Requests.Count;
+
+        var result = await WebAdmin.OpenAsync(_net.Account, vpnOn: false, _net.CreateWebLinkAsync, _browser, _log.Add);
+
+        Assert.Equal((WebAdminOutcome.VpnSpenta, "Si apre solo con la VPN accesa"), (result.Outcome, result.Message));
+        Assert.Equal(before, _server.Requests.Count);
+        Assert.Empty(_browser.Opened);
+    }
+
+    [Fact]
+    public void Pulsante_AttivoSoloConAccountEVpnCollegata()
+    {
+        Assert.Equal((false, WebAdmin.SignInHint), WebAdmin.ButtonState(signedIn: false, vpnOn: true));
+        Assert.Equal((false, WebAdmin.SignInHint), WebAdmin.ButtonState(signedIn: false, vpnOn: false));
+        Assert.Equal((false, "Si apre solo con la VPN accesa"), WebAdmin.ButtonState(signedIn: true, vpnOn: false));
+        Assert.Equal((true, WebAdmin.ButtonTip), WebAdmin.ButtonState(signedIn: true, vpnOn: true));
     }
 
     [Fact]
     public async Task TokenScaduto_UnSoloNuovoAccesso_PoiApre()
     {
-        await _net.GetDevicesAsync(); // l'occhiata della plancia: token preso, nome di questo PC noto
+        await _net.MyDeviceNameAsync(); // token preso, nome di questo PC noto (dai PC dell'account)
         int logins = _server.Logins;
         _server.ExpireTokens();
 
@@ -133,7 +158,7 @@ public sealed class AmministrazioneTests : IAsyncLifetime
         var result = await OpenAsync();
 
         Assert.Equal((WebAdminOutcome.ServerVecchio, "Il server è vecchio: accedi con utente e password"), (result.Outcome, result.Message));
-        Assert.Equal(ServerRoot + "/vpn", Assert.Single(_browser.Opened).AbsoluteUri);
+        Assert.Equal(InsideRoot + "/vpn", Assert.Single(_browser.Opened).AbsoluteUri);
     }
 
     [Fact]
@@ -150,7 +175,7 @@ public sealed class AmministrazioneTests : IAsyncLifetime
     [Fact]
     public async Task ServerCon5xx_ComeLaReteGiu()
     {
-        await _net.GetDevicesAsync();
+        await _net.MyDeviceNameAsync();
         _server.WebLinkStatus = HttpStatusCode.ServiceUnavailable;
 
         var result = await OpenAsync();
@@ -165,7 +190,7 @@ public sealed class AmministrazioneTests : IAsyncLifetime
         var net = new NetworkBackend(() => MyAddress, Path.Combine(_dir, "vuoto"), Path.Combine(_dir, "appdata-vuota"), login: Login);
         int before = _server.Requests.Count;
 
-        var result = await WebAdmin.OpenAsync(net.Account, net.CreateWebLinkAsync, _browser, _log.Add);
+        var result = await WebAdmin.OpenAsync(net.Account, vpnOn: true, net.CreateWebLinkAsync, _browser, _log.Add);
 
         Assert.Equal((WebAdminOutcome.SenzaAccount, "Accedi all'account per aprire l'amministrazione"), (result.Outcome, result.Message));
         Assert.Equal(before, _server.Requests.Count);
@@ -211,7 +236,9 @@ public sealed class AmministrazioneTests : IAsyncLifetime
         foreach (var code in _server.WebLinks.Select(l => l.Code).Append(new string('A', 43)))
             Assert.All(_log.Concat(messages), line => Assert.DoesNotContain(code, line, StringComparison.Ordinal));
         Assert.All(_log, line => Assert.DoesNotContain("c=", line, StringComparison.Ordinal));
-        Assert.All(_log, line => Assert.Contains(ServerRoot.Replace("http://", "").Split('/')[0], line, StringComparison.Ordinal));
+        // l'indirizzo del server, senza percorso: quello dell'account per il codice, quello interno per il browser
+        Assert.All(_log, line => Assert.True(line.Contains(ServerRoot.Replace("http://", "").Split('/')[0], StringComparison.Ordinal)
+                                             || line.Contains("10.66.0.1:8787", StringComparison.Ordinal), line));
     }
 
     [Fact]

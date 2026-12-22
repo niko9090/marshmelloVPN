@@ -144,12 +144,15 @@ public sealed class PlanciaModelTests
     }
 
     [Fact]
-    public void NomeDiQuestoPC_DaLIndirizzo_AltrimentiIlNomeDelComputer()
+    public void NomeDiQuestoPC_DaiPcDellAccount_PerIndirizzo_AltrimentiIlNomeDelComputer()
     {
-        var rows = new[] { Row("PORTATILE-NIKO", "10.66.0.5", true), Row("FISSO", "10.66.0.3", true) };
-        Assert.Equal("PORTATILE-NIKO", PlanciaModel.DeviceName(rows, "10.66.0.5", "qualcosa"));
-        Assert.Equal("PC-NUOVO", PlanciaModel.DeviceName(rows, "10.66.0.99", "PC-NUOVO"));
-        Assert.Equal("PC-con-acc-nti", PlanciaModel.DeviceName([], "", "PC con accénti").Replace(' ', '-'));
+        // i PC dell'account (GET v1/vpn/devices): l'indirizzo arriva senza «/32», quello del profilo può averlo
+        var mine = new[] { new VpnAccountDevice("PORTATILE", "10.66.0.5", "chiave-1"), new VpnAccountDevice("FISSO", "10.66.0.3", "chiave-2") };
+        Assert.Equal("PORTATILE", PlanciaModel.DeviceName(mine, "10.66.0.5", "qualcosa"));
+        Assert.Equal("PORTATILE", PlanciaModel.DeviceName(mine, "10.66.0.5/32", "qualcosa"));
+        Assert.Equal("PC-NUOVO", PlanciaModel.DeviceName(mine, "10.66.0.99", "PC-NUOVO"));
+        Assert.Equal("PC-NUOVO", PlanciaModel.DeviceName(mine, "", "PC-NUOVO")); // indirizzo sconosciuto: il nome del computer
+        Assert.Equal("PC-con-acc-nti", PlanciaModel.DeviceName(Array.Empty<VpnAccountDevice>(), "", "PC con accénti").Replace(' ', '-'));
     }
 
     [Fact]

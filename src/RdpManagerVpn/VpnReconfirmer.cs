@@ -20,7 +20,8 @@ namespace RdpManagerVpn;
 /// Si riconferma solo un PC dell'account: uno che l'icona ha visto nell'elenco dei PC come PC gestito di questo account
 /// (stesso indirizzo, tunnel e PC collegati), oppure uno il cui profilo dell'utente (vpn.json) è nato dalla registrazione
 /// con la stessa chiave. Un profilo importato da file senza account, o un PC che il server elenca come messo a mano in
-/// wg0.conf, non si riconferma mai: il server lo prenderebbe per un PC nuovo.
+/// wg0.conf, non si riconferma mai: il server lo prenderebbe per un PC nuovo. Dalla 2.10.2 l'elenco dei PC arriva solo con
+/// la VPN collegata: senza, vale l'ultimo elenco visto (<see cref="ManualFileName"/>) e poi il segno «PC dell'account».
 /// </para>
 /// <para>
 /// Il controllo dell'elenco (dalla 2.10.2): all'avvio dell'icona (dopo un minuto) e poi ogni 15 minuti l'icona legge i PC
@@ -36,6 +37,13 @@ internal sealed class VpnReconfirmer
 {
     /// <summary>Il segno «questo PC è dell'account», con il nome che il server gli dà, nella cartella dell'utente.</summary>
     public const string StateFileName = "riconferma.json";
+
+    /// <summary>
+    /// Il segno «il server elenca questo PC come messo a mano in wg0.conf» (la sua chiave pubblica), nella cartella
+    /// dell'utente. Dalla 2.10.2 l'elenco di tutti i PC arriva solo con la VPN collegata, e un PC tolto dal server non si
+    /// collega più: così quello che diceva l'ultimo elenco visto vale anche dopo un riavvio con la VPN giù.
+    /// </summary>
+    public const string ManualFileName = "messo-a-mano.txt";
 
     public static readonly TimeSpan FirstDelay = TimeSpan.FromMinutes(1);
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(15);
@@ -61,10 +69,11 @@ internal sealed class VpnReconfirmer
     private readonly string _statePath;
     private readonly string _profilePath;
     private readonly string _changePath;
+    private readonly string _manualPath;
     private readonly Action<string> _log;
     private DateTime _dueUtc;
     private bool _running;
-    private bool? _manualListed; // null = elenco dei PC non ancora letto: non si sa se il PC è messo a mano
+    private bool? _manualListed; // null = elenco dei PC non letto in questa sessione (vedi ManualListed)
     private string? _lastLogKey;  // l'ultima riga scritta, per non ripeterla a ogni giro
     private readonly Func<CancellationToken, Task<IReadOnlyList<string>>>? _accountKeys;
     private readonly Func<bool>? _notAccepted;
@@ -97,6 +106,7 @@ internal sealed class VpnReconfirmer
         _tunnelUp = tunnelUp;
         _request = request;
         _statePath = Path.Combine(workFolder, StateFileName);
+        _manualPath = Path.Combine(workFolder, ManualFileName);
         _profilePath = Path.Combine(workFolder, ClientConfigApplier.ProfileFileName);
         _changePath = changePath;
         _log = log;
@@ -145,8 +155,12 @@ internal sealed class VpnReconfirmer
         {
             if (state is not null && state.PublicKey == id.PublicKey)
                 File.Delete(_statePath); // messo a mano nel server: non è (più) un PC dell'account
+            if (!ManualMarked(id))
+                File.WriteAllText(_manualPath, id.PublicKey); // vale anche dopo un riavvio con la VPN giù (senza elenco)
             return;
         }
+        if (File.Exists(_manualPath))
+            File.Delete(_manualPath);
         if (state is not null && state.PublicKey == id.PublicKey && SameAccount(state, account))
             return; // già segnato: il nome lo aggiorna la riconferma, legata alla chiave
         if (!_tunnelUp())
@@ -242,8 +256,9 @@ internal sealed class VpnReconfirmer
                                                    + "serve un profilo nuovo da chi gestisce il server.");
             return true;
         }
-        if (_manualListed is null)
-            return false; // l'elenco di tutti i PC non è ancora arrivato: non si sa se il PC è messo a mano nel server
+        var manual = ManualListed(id);
+        if (manual is null)
+            return false; // non si sa ancora se il PC è messo a mano nel server (nessun elenco visto, e non risulta dell'account)
         IReadOnlyList<string> keys;
         try
         {
@@ -273,7 +288,7 @@ internal sealed class VpnReconfirmer
             _told = false;
             return true;
         }
-        if (_manualListed == true)
+        if (manual == true)
             return true; // messo a mano in wg0.conf: non è di nessun account, non manca a nessuno
         if (NameFor(id, account) is not null)
         {
@@ -288,6 +303,34 @@ internal sealed class VpnReconfirmer
         if (refused)
             Tell("Il server non accetta più questo PC e non è fra i PC dell'account.");
         return true;
+    }
+
+    /// <summary>
+    /// Il server elenca questo PC come messo a mano? Dall'elenco visto in questa sessione. Senza (dalla 2.10.2 l'elenco arriva
+    /// solo con la VPN collegata, e un PC tolto dal server non si collega più): dal segno dell'ultimo elenco visto
+    /// (<see cref="ManualFileName"/>), poi «no» per un PC che risulta dell'account (il segno della riconferma o il profilo
+    /// nato dalla registrazione, con la stessa chiave). Altrimenti non si sa (null).
+    /// </summary>
+    private bool? ManualListed(VpnPcIdentity id)
+    {
+        if (_manualListed is { } seen)
+            return seen;
+        if (ManualMarked(id))
+            return true;
+        return KnownToAnAccount(id) ? false : null;
+    }
+
+    /// <summary>L'ultimo elenco visto diceva che questo PC è messo a mano. Segno che non si legge: sì, per prudenza (niente riconferma).</summary>
+    private bool ManualMarked(VpnPcIdentity id)
+    {
+        try
+        {
+            return File.Exists(_manualPath) && File.ReadAllText(_manualPath).Trim() == id.PublicKey;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     /// <summary>La chiave di questo PC viene da un account: il segno della riconferma o il profilo nato dalla registrazione.</summary>
@@ -351,7 +394,7 @@ internal sealed class VpnReconfirmer
     /// <summary>Una riconferma, se si può fare. Vero se si è chiesto al server (riuscita o no).</summary>
     internal async Task<bool> RunOnceAsync(CancellationToken ct = default)
     {
-        if (_account() is not { } account || SafeIdentity() is not { } id || _manualListed != false)
+        if (_account() is not { } account || SafeIdentity() is not { } id || ManualListed(id) != false)
             return false;
         if (NameFor(id, account) is not { } name)
             return false; // non è (o non si sa se è) un PC dell'account

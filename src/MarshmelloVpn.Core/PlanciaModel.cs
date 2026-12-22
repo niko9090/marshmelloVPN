@@ -13,11 +13,17 @@ public static class PlanciaModel
         myAddress.Length > 0 && string.Equals(row.Address, myAddress, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Il nome di questo PC nella VPN (serve al server per lo scambio di file): quello del dispositivo con l'indirizzo del
-    /// profilo; se non c'è nell'elenco, il nome del computer come lo registra la VPN.
+    /// Il nome di questo PC nella VPN (serve al server per lo scambio di file): quello del PC dell'account con l'indirizzo del
+    /// profilo; se non c'è, il nome del computer come lo registra la VPN. Dai PC del proprio account (<c>GET v1/vpn/devices</c>,
+    /// pubblico): dalla 2.10.2 non dipende dall'elenco di tutta la rete, che si legge solo con la VPN accesa. L'indirizzo
+    /// vale con o senza «/32».
     /// </summary>
-    public static string DeviceName(IEnumerable<VpnDashboardRow> rows, string myAddress, string machineName) =>
-        rows.FirstOrDefault(r => IsThisPc(r, myAddress))?.Device ?? VpnProvisioning.SafeName(machineName);
+    public static string DeviceName(IEnumerable<VpnAccountDevice> mine, string myAddress, string machineName)
+    {
+        var bare = VpnDashboardModel.StripMask(myAddress ?? "");
+        return (bare.Length > 0 ? mine.FirstOrDefault(d => string.Equals(d.Address, bare, StringComparison.OrdinalIgnoreCase))?.Name : null)
+               is { Length: > 0 } name ? name : VpnProvisioning.SafeName(machineName);
+    }
 
     /// <summary>
     /// La riga di questo PC come la si vede da qui: in linea quando la VPN di questo PC è accesa (il server lo saprebbe solo

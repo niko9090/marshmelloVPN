@@ -12,7 +12,15 @@ public sealed record VpnDashboardDevice(string Name, string Address, bool Connec
 
 /// <summary>La risposta di <c>GET v1/vpn/overview</c>: i PC e l'indirizzo del server nella sua rete, se il server lo pubblica.</summary>
 /// <param name="LanEndpoint">IP:porta del server nella sua LAN adesso (vuoto con un server che non lo pubblica).</param>
-public sealed record VpnDashboardOverview(IReadOnlyList<VpnDashboardDevice> Devices, string LanEndpoint = "");
+/// <param name="VpnRequired">
+/// rdpm-sync 1.6.0: la richiesta non è arrivata dalla VPN, quindi niente elenco (<c>"devices": []</c>); l'indirizzo nella
+/// sua rete c'è lo stesso. Falso anche con un server più vecchio, che non lo dice.
+/// </param>
+public sealed record VpnDashboardOverview(IReadOnlyList<VpnDashboardDevice> Devices, string LanEndpoint = "", bool VpnRequired = false);
+
+/// <summary>Un PC del proprio account come lo dà <c>GET v1/vpn/devices</c> (pubblico: solo i PC dell'account del token).</summary>
+/// <param name="Address">Indirizzo nella VPN, senza «/32».</param>
+public sealed record VpnAccountDevice(string Name, string Address, string PublicKey);
 
 /// <summary>
 /// Plancia VPN: legge l'elenco dei PC da <c>GET v1/vpn/overview</c> di rdpm-sync con il token dell'account.
@@ -66,6 +74,15 @@ public sealed class VpnDashboardClient : IDisposable
     /// <see cref="GetDevicesAsync"/>; una risposta che non è un elenco è un <see cref="SyncServerException"/> «invalid_response».
     /// </summary>
     public async Task<IReadOnlyList<string>> GetAccountKeysAsync(string token, CancellationToken ct = default)
+        => (await GetAccountDevicesAsync(token, ct)).Where(d => d.PublicKey.Length > 0).Select(d => d.PublicKey).ToList();
+
+    /// <summary>
+    /// I PC dell'account del token (<c>GET v1/vpn/devices</c>: nome, indirizzo e chiave pubblica). È pubblico anche con
+    /// rdpm-sync 1.6.0, che l'elenco di tutta la rete lo dà solo dentro la VPN: da qui il nome di questo PC e lo spostamento
+    /// nel cambio utente. Stessi errori di <see cref="GetDevicesAsync"/>; una risposta che non è un elenco è un
+    /// <see cref="SyncServerException"/> «invalid_response».
+    /// </summary>
+    public async Task<IReadOnlyList<VpnAccountDevice>> GetAccountDevicesAsync(string token, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, "v1/vpn/devices");
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -83,12 +100,12 @@ public sealed class VpnDashboardClient : IDisposable
                 using var doc = JsonDocument.Parse(body);
                 if (doc.RootElement.ValueKind != JsonValueKind.Array)
                     throw new SyncServerException(r.StatusCode, "invalid_response", "Risposta del server non valida (elenco dei PC).");
-                var keys = new List<string>();
+                var devices = new List<VpnAccountDevice>();
                 foreach (var device in doc.RootElement.EnumerateArray())
-                    if (device.ValueKind == JsonValueKind.Object && device.TryGetProperty("publicKey", out var key)
-                        && key.ValueKind == JsonValueKind.String && key.GetString() is { Length: > 0 } text)
-                        keys.Add(text);
-                return keys;
+                    if (device.ValueKind == JsonValueKind.Object)
+                        devices.Add(new VpnAccountDevice(OptionalString(device, "name") ?? "",
+                            VpnDashboardModel.StripMask(OptionalString(device, "address") ?? ""), OptionalString(device, "publicKey") ?? ""));
+                return devices;
             }
             catch (JsonException)
             {
@@ -231,7 +248,8 @@ public sealed class VpnDashboardClient : IDisposable
                     OptionalString(d, "deviceId"),
                     OptionalString(d, "owner")));
             }
-            return new VpnDashboardOverview(list, VpnServerLan.Normalize(OptionalString(root, "lanEndpoint")));
+            return new VpnDashboardOverview(list, VpnServerLan.Normalize(OptionalString(root, "lanEndpoint")),
+                root.TryGetProperty("vpnRequired", out var required) && required.ValueKind == JsonValueKind.True);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
         {
@@ -245,7 +263,8 @@ public sealed class VpnDashboardClient : IDisposable
     public void Dispose() => _http.Dispose();
 }
 
-public enum VpnDashboardStatus { NotSignedIn, Ok, Empty, Unauthorized, Unreachable, Disabled, Error }
+/// <summary><see cref="VpnOff"/>: VPN di questo PC non collegata, indirizzo interno muto o server che non riconosce la VPN.</summary>
+public enum VpnDashboardStatus { NotSignedIn, Ok, Empty, Unauthorized, Unreachable, Disabled, Error, VpnOff }
 
 /// <summary>Una riga della plancia, già in testo italiano.</summary>
 /// <param name="Name">Nome mostrato: quello scelto dall'utente o quello del PC.</param>
@@ -275,6 +294,12 @@ public static class VpnDashboardModel
 
     public static VpnDashboardView NotSignedIn() => new(VpnDashboardStatus.NotSignedIn,
         "Per vedere i PC di marshmelloVPN serve l'accesso all'account: premi «Accedi…» nella plancia.", []);
+
+    /// <summary>Al posto dell'elenco quando non lo si può leggere dalla VPN (dalla 2.10.2 mai dall'indirizzo pubblico).</summary>
+    public const string VpnOnlyText = "L'elenco dei PC si vede solo con la VPN accesa: premi «Connetti».";
+
+    /// <summary>Niente elenco: VPN di questo PC non collegata, indirizzo interno che non risponde o server che non la riconosce.</summary>
+    public static VpnDashboardView VpnOff() => new(VpnDashboardStatus.VpnOff, VpnOnlyText, []);
 
     /// <summary>Chiave del nome personalizzato di un PC: il suo nome nella VPN (come la cartella marshmelloVPN).</summary>
     public static string NameKey(string deviceName) => "nome:" + (deviceName ?? "").Trim().ToLowerInvariant();

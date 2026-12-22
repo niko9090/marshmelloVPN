@@ -77,7 +77,9 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     public TrayApp(string programData, string exePath, TrayStart start = TrayStart.OpenPlancia)
     {
         _invoker.CreateControl(); // per tornare sul thread dell'interfaccia dal segnale «apri la plancia»
-        _net = new NetworkBackend(() => _myAddress, profileAddress: () => _profileAddress);
+        // l'elenco dei PC (dalla 2.10.2) solo dall'indirizzo interno e solo con il tunnel di questo PC collegato
+        _net = new NetworkBackend(() => _myAddress, profileAddress: () => _profileAddress, tunnelUp: () => TunnelConnected,
+            log: line => ServiceLog.Append(ClientPaths.Log(programData), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Icona: {line}"));
         // file a pezzi (2.9.0): invii e ricezioni con pausa, ripresa e annulla; quelli lasciati a metà ripartono da soli
         // (o restano in pausa, se l'utente l'aveva messa) con Restore, più sotto. Lo stato è nella cartella dei dati di
         // questo utente; i pezzi in parallelo si leggono dalle impostazioni a ogni avvio o ripresa.
@@ -112,8 +114,7 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
         _reconfirm = new VpnReconfirmer(() => SteadyClock.UtcNow,
             () => VpnPcIdentity.Parse(ProtectedFile.ReadTrusted(ClientPaths.PublicProfile(programData), VpnPcIdentity.MaxFileBytes)),
             () => _net.Account.SignedIn && !_net.IsStopped ? _net.Account : null,
-            () => _lastState == TunnelState.Acceso && _lastDetails?.LastHandshakeUtc is { } hs
-                  && VpnStatus.HandshakeAge(hs, DateTime.UtcNow) < ServicePolicy.HandshakeTimeout,
+            () => TunnelConnected,
             _net.RequestDeviceAsync, ClientConfigApplier.DefaultWorkFolder(), ClientPaths.AddressChange(programData),
             line => ServiceLog.Append(ClientPaths.Log(programData), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Icona: {line}"),
             accountKeys: _net.AccountKeysAsync,
@@ -327,6 +328,14 @@ internal sealed class TrayApp : ApplicationContext, IPlanciaHost
     public VpnStatus? Details => _lastDetails;
     public string MyAddress => _myAddress;
     public bool IsOn => _lastState is TunnelState.Acceso or TunnelState.InAvvio;
+
+    /// <summary>
+    /// Il tunnel di questo PC è collegato: acceso e con un handshake recente (anche via HTTPS). Solo allora l'elenco dei PC
+    /// e la plancia web (dall'indirizzo interno), e la riconferma riconosce questo PC nell'elenco.
+    /// </summary>
+    private bool TunnelConnected => _lastState == TunnelState.Acceso && _lastDetails?.LastHandshakeUtc is { } hs
+                                    && VpnStatus.HandshakeAge(hs, DateTime.UtcNow) < ServicePolicy.HandshakeTimeout;
+
     public bool CanToggle => _lastState is not TunnelState.InArresto;
     public ReleaseInfo? AvailableUpdate => _available;
     public bool UpdateInProgress => _updating;

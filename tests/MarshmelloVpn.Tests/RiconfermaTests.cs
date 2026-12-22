@@ -156,17 +156,27 @@ public sealed class RiconfermaTests : IAsyncLifetime
             writeProfile: File.WriteAllText, writePublic: File.WriteAllText);
         rig.Service = new ClientSupervisor(runner, () => ClientProfile.Load([ConfPath]), () => new ClientSettings(), () => rig.Now,
             rig.ServiceLog.Add, () => [IPAddress.Parse("192.0.2.50")], profileChanged: rig.Files.ApplyPending);
-        rig.Net = new NetworkBackend(() => "", Work, Path.Combine(_dir, "appdata"), login: Login);
+        // l'elenco dei PC si legge dall'indirizzo interno con la VPN collegata: qui è lo stesso server finto
+        rig.Net = new NetworkBackend(() => "", Work, Path.Combine(_dir, "appdata"), login: Login,
+            tunnelUp: () => rig.TunnelUp, insideUrl: _server.Url);
+        NewTray(rig, check);
+        rig.ServiceTick(); // il servizio accende il tunnel e pubblica la parte pubblica del profilo
+        if (signIn)
+            await rig.Net.GetDevicesAsync(); // l'occhiata dell'icona all'elenco dei PC
+        return rig;
+    }
+
+    /// <summary>L'icona (di nuovo, come dopo un riavvio): la riconferma, che guarda l'elenco dei PC quando arriva.</summary>
+    private void NewTray(Rig rig, bool check)
+    {
+        if (rig.Tray is not null)
+            rig.Net.DevicesLoaded -= rig.Tray.ObserveDevices;
         rig.Tray = new VpnReconfirmer(() => rig.Now,
             () => File.Exists(PublicPath) ? VpnPcIdentity.Parse(File.ReadAllText(PublicPath)) : null,
             () => rig.Net.Account.SignedIn && !rig.Net.IsStopped ? rig.Net.Account : null,
             () => rig.TunnelUp, rig.Net.RequestDeviceAsync, Work, ChangePath, rig.TrayLog.Add,
             accountKeys: check ? rig.Net.AccountKeysAsync : null, notAccepted: () => rig.Refused, notInNetwork: () => rig.Told++);
         rig.Net.DevicesLoaded += rig.Tray.ObserveDevices;
-        rig.ServiceTick(); // il servizio accende il tunnel e pubblica la parte pubblica del profilo
-        if (signIn)
-            await rig.Net.GetDevicesAsync(); // l'occhiata dell'icona all'elenco dei PC
-        return rig;
     }
 
     private static JsonElement Body(FakeSyncServer.Request r) => JsonDocument.Parse(r.Body).RootElement;
@@ -541,14 +551,73 @@ public sealed class RiconfermaTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Controllo_LElencoNonEArrivato_NessunaRichiestaOgniDieciSecondi()
+    public async Task Controllo_SenzaElenco_EPcMaiVistoInUnAccount_NessunaRichiestaOgniDieciSecondi()
     {
-        // senza l'elenco di tutti i PC non si sa se il PC è messo a mano: il controllo aspetta, senza chiedere al server
-        var rig = await StartAsync(signIn: false, check: true);
+        // senza l'elenco di tutti i PC, e senza niente che dica che il PC viene da un account, non si sa se è messo a mano:
+        // il controllo aspetta, senza chiedere al server
+        var rig = await StartAsync(signIn: false, vpnJson: false, check: true);
         await SignInAsync();
         rig.Net.Reload(); // «Accedi…» fatto, ma l'occhiata all'elenco dei PC non ancora
         await rig.RunAsync(TimeSpan.FromMinutes(5));
         Assert.Equal(0, KeyChecks);
+    }
+
+    [Fact]
+    public async Task Controllo_ConLaVpnGiu_SenzaElenco_IlPcNatoDaUnAccountSiControllaESiRimette()
+    {
+        // dalla 2.10.2 l'elenco arriva solo con la VPN collegata, e un PC tolto dal server non si collega più: il profilo
+        // nato dalla registrazione basta a dire che non è messo a mano
+        var rig = await StartAsync(signIn: false, check: true);
+        await SignInAsync();
+        rig.Net.Reload();
+        _server.Remove(Pc);
+        rig.ServerAnswers = false;
+        rig.TunnelUp = false;
+        Assert.Null(await rig.Net.GetDevicesAsync()); // niente elenco
+
+        await rig.RunAsync(TimeSpan.FromSeconds(62));
+
+        Assert.Equal(1, KeyChecks);
+        Assert.Contains(Missing, rig.TrayLog);
+        Assert.Equal(201, Assert.Single(_server.DeviceRequests).Status);
+        Assert.Equal("10.66.0.2/32", Assert.Single(_server.Peers).Address);
+    }
+
+    [Fact]
+    public async Task MessoAMano_DopoUnRiavvioConLaVpnGiu_SiRicordaDallUltimoElenco_NienteRiconferma()
+    {
+        _server.AddManualPeer("PC-A-MANO", _keys.PublicKey, "10.66.0.40/32");
+        var rig = await StartAsync(address: "10.66.0.40/32", check: true); // anche con vpn.json di una registrazione vecchia
+        _server.Remove(Pc);
+        await rig.Net.GetDevicesAsync(); // l'elenco dalla VPN: messo a mano
+        Assert.Equal(_keys.PublicKey, File.ReadAllText(Path.Combine(Work, VpnReconfirmer.ManualFileName)));
+
+        rig.TunnelUp = false; // riavvio con la VPN giù: l'elenco non arriva più
+        NewTray(rig, check: true);
+        Assert.Null(await rig.Net.GetDevicesAsync());
+        rig.Refused = true;
+        await rig.RunAsync(TimeSpan.FromMinutes(40));
+
+        Assert.Empty(_server.DeviceRequests);
+        Assert.DoesNotContain(Missing, rig.TrayLog);
+        Assert.Equal(0, rig.Told);
+    }
+
+    [Fact]
+    public async Task MessoAMano_SeLElencoLoDaDiNuovoDiUnAccount_IlSegnoSiToglie()
+    {
+        _server.AddManualPeer("PC-A-MANO", _keys.PublicKey, "10.66.0.40/32");
+        var rig = await StartAsync(address: "10.66.0.40/32");
+        _server.Remove(Pc);
+        await rig.Net.GetDevicesAsync();
+        var mark = Path.Combine(Work, VpnReconfirmer.ManualFileName);
+        Assert.True(File.Exists(mark));
+
+        _server.RemoveManual("PC-A-MANO");
+        _server.AddPeer(new FakeSyncServer.Peer(User, Pc, _keys.PublicKey, "10.66.0.40/32"));
+        await rig.Net.GetDevicesAsync();
+
+        Assert.False(File.Exists(mark));
     }
 
     [Fact]

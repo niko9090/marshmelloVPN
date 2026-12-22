@@ -94,6 +94,12 @@ public sealed partial class FakeSyncServer : IAsyncDisposable
         lock (_lock) _manual.Add(new Peer("", name, publicKey, address));
     }
 
+    /// <summary>Il peer messo a mano tolto da wg0.conf.</summary>
+    public void RemoveManual(string name)
+    {
+        lock (_lock) _manual.RemoveAll(p => p.Name == name);
+    }
+
     private void Change(string name, Func<Peer, Peer> change)
     {
         lock (_lock)

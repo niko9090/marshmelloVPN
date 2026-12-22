@@ -52,7 +52,9 @@ internal sealed class NetworkWatcher
             return;
         try
         {
-            await _net.GetDevicesAsync(ct); // → DevicesLoaded → Process
+            // → DevicesLoaded → Process. Senza elenco (VPN non collegata) niente Process: gli avvisi dei PC seguiti restano
+            // com'erano, invece di vedere tutti «non più in linea»; l'indirizzo del server nella sua rete arriva lo stesso
+            await _net.GetDevicesAsync(ct);
         }
         catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
                                        or HttpRequestException or OperationCanceledException)

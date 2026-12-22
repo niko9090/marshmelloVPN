@@ -190,7 +190,13 @@ internal sealed class SendToForm : Form
         _status.Text = "Leggo l'elenco dei PC…";
         try
         {
-            var devices = await _net.GetDevicesAsync(_closing.Token);
+            if (await _net.GetDevicesAsync(_closing.Token) is not { } devices)
+            {
+                // l'elenco c'è solo con la VPN collegata: si può riprovare con lo stesso pulsante dopo «Connetti»
+                _status.Text = VpnDashboardModel.VpnOnlyText;
+                _send.Text = "Riprova";
+                return;
+            }
             var rows = VpnDashboardModel.FromDevices(devices, DateTimeOffset.UtcNow).Rows;
             _targets = SendToRequest.Targets(rows, _myAddress(), _net.Account.Username);
             _list.Items.Clear();

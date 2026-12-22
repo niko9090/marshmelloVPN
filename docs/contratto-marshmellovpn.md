@@ -17,8 +17,10 @@ di quel repository. marshmelloVPN usa solo questa parte:
 | `POST /v1/account/password` (Bearer) `{"currentSecret","newSecret"}` | «Cambia password…» e «Scegli la tua password»; senza documento: con le connessioni di RdpManager risponde `409 document_required` | `SyncHttp.ChangePasswordAsync` |
 | `POST /v1/vpn/devices/<nome>/sposta` (Bearer del **nuovo** account) `{"fromUsername","fromSecret"}` → `{"name"}` | «Cambia utente…»: il PC passa al nuovo account (stessa chiave e indirizzo); `fromSecret` è il segreto derivato del vecchio account, mai la password | `SyncHttp.MoveDeviceAsync` |
 | `POST /v1/logout` (Bearer) | uscita dall'account | `SyncHttp.LogoutAsync` |
-| `POST /v1/web/link` (Bearer, `X-Device-Name`, senza corpo) → `{"path":"/vpn/entra?c=<codice>","expiresInSeconds":60}` | «Amministrazione» nella plancia (rdpm-sync 1.5.0): codice monouso, 60 secondi, per aprire la plancia web con l'accesso già fatto. Il browser si apre (con la shell, solo dalla plancia, mai dal servizio) su indirizzo del server dell'account + `path`; un `path` che non è un percorso dello stesso server non si apre. `401`: nuovo accesso e un altro tentativo, come le altre chiamate. `404` o `405` (server più vecchio): si apre `<server>/vpn` con «Il server è vecchio: accedi con utente e password». Rete giù o `5xx`: «Non riesco a raggiungere il server: riprova fra poco», nessun browser. Senza account il pulsante è disattivato («Accedi all'account per aprire l'amministrazione»). Il codice non si scrive mai in un registro né in un messaggio | `VpnDashboardClient.CreateWebLinkAsync`, `WebAdmin` |
+| `POST /v1/web/link` (Bearer, `X-Device-Name`, senza corpo) → `{"path":"/vpn/entra?c=<codice>","expiresInSeconds":60}` | «Amministrazione» nella plancia (rdpm-sync 1.5.0): codice monouso, 60 secondi, per aprire la plancia web con l'accesso già fatto. Il codice si chiede all'indirizzo del server dell'account; il browser si apre (con la shell, solo dalla plancia, mai dal servizio) sull'**indirizzo interno** `http://10.66.0.1:8787` + `path` (dalla 2.10.2: rdpm-sync 1.6.0 dà la plancia web `/vpn*` solo dal tunnel, da fuori `403`); un `path` che non è un percorso dello stesso server non si apre. `401`: nuovo accesso e un altro tentativo, come le altre chiamate. `404` o `405` (server più vecchio): si apre `http://10.66.0.1:8787/vpn` con «Il server è vecchio: accedi con utente e password». Rete giù o `5xx`: «Non riesco a raggiungere il server: riprova fra poco», nessun browser. Senza account il pulsante è disattivato («Accedi all'account per aprire l'amministrazione»); con la VPN non collegata anche («Si apre solo con la VPN accesa»), senza chiedere nessun codice. Il codice non si scrive mai in un registro né in un messaggio | `VpnDashboardClient.CreateWebLinkAsync`, `WebAdmin` |
 | `POST /v1/vpn/devices` (Bearer) `{"name","publicKey","address"}` → `{"name","address","serverPublicKey","endpoint","allowedIPs","dns","persistentKeepalive","lanEndpoint"}` | registrazione del PC nella VPN e riconferma (sotto): al server va solo la chiave **pubblica**. `address` (facoltativo, `10.66.0.N` senza `/32`) è l'indirizzo che il PC ha adesso: se il server deve ricreare il PC gli ridà quello, quando è libero. La registrazione non lo manda; un server più vecchio lo ignora | `SyncHttp.RequestVpnDeviceAsync` |
+| `GET /v1/vpn/overview` (Bearer) → `{"network","lanEndpoint","devices":[{"name","address","connected","lastContact","deviceId","owner"}],"vpnRequired"}` | l'elenco di tutti i PC della rete: plancia (righe e «N di M PC in linea»), scelta del PC per i file, avvisi dei PC seguiti, nomi `nome.vpn`, riconferma. Dalla 2.10.2 si legge **solo** dall'indirizzo interno `http://10.66.0.1:8787` (`VpnDefaults.InsideServerUrl`), con lo stesso token, e solo con il tunnel di questo PC collegato (acceso, con un handshake recente); tempo massimo 5 secondi. rdpm-sync 1.6.0 dal tunnel risponde `"vpnRequired": false`, da Internet `"devices": []` e `"vpnRequired": true`; la 1.5.0 non manda `vpnRequired` e dal tunnel dà l'elenco come sempre. VPN non collegata, indirizzo interno che non risponde o `"vpnRequired": true`: **niente elenco**, mai dall'indirizzo pubblico. La plancia scrive «L'elenco dei PC si vede solo con la VPN accesa: premi «Connetti».», il riepilogo resta vuoto e gli avvisi non cambiano (niente falsi «non più in linea»). `"vpnRequired": true` dall'indirizzo interno: una riga in `servizio.log` («il server non riconosce la VPN»). `lanEndpoint` (sotto) invece arriva anche col tunnel giù: senza elenco l'icona legge da quello pubblico solo questo campo | `NetworkBackend.GetDevicesAsync`, `VpnDashboardClient.GetOverviewAsync` |
+| `GET /v1/vpn/devices` (Bearer) → `[{"name","address":"10.66.0.N/32","publicKey","createdUtc"}]` | i PC del proprio account (pubblica, anche col tunnel giù): il nome di questo PC nella VPN (quello con l'indirizzo del profilo, altrimenti il nome del computer) per lo scambio di file, il PC da spostare in «Cambia utente…» (col token salvato del vecchio account; se scaduto, un suo nuovo accesso con la password salvata) e il controllo dell'elenco (sotto). Non dipendono dall'elenco di tutta la rete | `VpnDashboardClient.GetAccountDevicesAsync`, `PlanciaModel.DeviceName`, `AccountSwitch` |
 
 - Errori: corpo JSON `{"error":"<codice>","message":"..."}`; il client decide sempre sul **codice** (`account_exists`,
   `registration_disabled`, `invalid_registration_code`, `invalid_credentials`, `unauthorized`, `vpn_disabled`...).
@@ -30,8 +32,9 @@ di quel repository. marshmelloVPN usa solo questa parte:
   `SHA256("rdpm-sync/v1/salt/" + utente minuscolo)`) e HKDF (`info = "rdpm-sync/v1/auth"`): vedi
   `src/MarshmelloVpn.Core/SyncCrypto.cs` e la sezione 2 del contratto del server (vettori di prova). La password non lascia il PC.
 - `lanEndpoint` è facoltativo (server che lo pubblicano): il client lo usa quando il PC è nella LAN del server.
-  Lo stesso campo `lanEndpoint` è anche nella risposta di `GET /v1/vpn/overview` (Bearer; l'elenco dei PC che l'icona
-  legge ogni minuto, `VpnDashboardClient.GetOverviewAsync`): è l'indirizzo che il server ha **adesso**, e vale più di
+  Lo stesso campo `lanEndpoint` è anche nella risposta di `GET /v1/vpn/overview` (Bearer; l'icona la legge ogni minuto,
+  `VpnDashboardClient.GetOverviewAsync`: dall'indirizzo interno con la VPN collegata, altrimenti da quello pubblico, che
+  lo dà anche da Internet; così lo si segue anche col tunnel giù): è l'indirizzo che il server ha **adesso**, e vale più di
   quello salvato nel profilo alla registrazione. Se il server trasloca su un'altra macchina della stessa rete basta
   cambiare `RDPM_VPN_LAN_ENDPOINT` sul server: i PC già registrati lo seguono da soli (file `endpoint-lan.txt`, più sotto).
 - **Collegamento via HTTPS** (relay, rdpm-sync 1.3.0 o più nuovo): WebSocket `wss://<host>:<porta>/v1/vpn/relay`
@@ -110,7 +113,10 @@ di quel repository. marshmelloVPN usa solo questa parte:
   dell'account (`deviceId` `dev-…`, `owner` = l'utente, stesso indirizzo, collegato insieme a questo tunnel), oppure uno
   il cui profilo dell'utente è nato dalla registrazione con la stessa chiave. Mai: senza account, con un profilo importato
   da file, o se l'elenco lo mostra messo a mano in `wg0.conf` (`deviceId` `wg-` + i primi 16 caratteri esadecimali
-  minuscoli di SHA256 della chiave pubblica): il server lo prenderebbe per un PC nuovo.
+  minuscoli di SHA256 della chiave pubblica): il server lo prenderebbe per un PC nuovo. Dalla 2.10.2 l'elenco arriva solo
+  con la VPN collegata, e un PC tolto dal server non si collega più: per questo l'ultimo elenco che lo mostra messo a mano
+  si ricorda in `%LOCALAPPDATA%\RdpManagerVPN\messo-a-mano.txt` (la chiave pubblica; vale anche dopo un riavvio con la VPN
+  giù), e un elenco che lo mostra fra i PC dell'account toglie il file.
 
   La riconferma non dipende dal tunnel: serve proprio quando il server ha tolto il PC e non risponde più a nessun modo
   (UDP, LAN, relay). Per questo la parte pubblica del profilo si pubblica anche col tunnel spento o che non parte (dal
@@ -126,8 +132,10 @@ di quel repository. marshmelloVPN usa solo questa parte:
   **Il controllo dell'elenco** (dalla 2.10.2): con la riconferma, un minuto dopo l'avvio dell'icona e poi ogni 15 minuti,
   l'icona legge i PC dell'account con `GET /v1/vpn/devices` (token `Bearer`; risposta: un elenco di
   `{"name","address","publicKey","createdUtc"}`, di cui conta solo `publicKey`) e guarda se la chiave pubblica di
-  `profilo-pubblico.txt` c'è ancora. Si fa solo dopo che è arrivato l'elenco di tutti i PC (`GET /v1/vpn/overview`), e
-  mai per un PC messo a mano in `wg0.conf`. Se la chiave manca e il PC è dell'account (stesse regole della riconferma),
+  `profilo-pubblico.txt` c'è ancora. Si fa solo quando si sa che il PC non è messo a mano in `wg0.conf`: dall'elenco di
+  tutti i PC (`GET /v1/vpn/overview`, solo con la VPN collegata) o, senza elenco, da `messo-a-mano.txt` e dal segno «PC
+  dell'account» (o dal profilo nato dalla registrazione con la stessa chiave). Se non si sa, aspetta, senza chiedere
+  niente al server. Se la chiave manca e il PC è dell'account (stesse regole della riconferma),
   una riga nel registro e la riconferma parte subito, senza aspettare il suo giro. Il controllo si fa subito anche quando
   in `stato.txt` compare `nonaccettato=1` (sotto). Se il servizio dice `nonaccettato=1` e la riconferma non può
   rimettere il PC (nessun account, password salvata che non vale più, PC che non risulta dell'account), l'icona mostra

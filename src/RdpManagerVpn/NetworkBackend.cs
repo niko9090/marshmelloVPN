@@ -14,18 +14,32 @@ internal sealed class NetworkBackend : IVpnFileSession
     private readonly Func<string> _profileAddress;
     private readonly HttpMessageHandler? _handler;
     private readonly Func<SyncState, string, CancellationToken, Task<string>>? _login;
+    private readonly Func<bool> _tunnelUp;
+    private readonly string _insideUrl;
+    private readonly Action<string>? _log;
     private VpnAccountSession _session;
     private string? _deviceName;
     private bool _stoppedNotified;
     private bool _bornStopped;
+    private bool _vpnNotRecognizedLogged;
+
+    /// <summary>
+    /// L'elenco si chiede all'indirizzo interno con un tempo breve: con la VPN appena caduta non si aspetta (si riprova al
+    /// prossimo giro), e intanto la plancia dice che l'elenco si vede solo con la VPN accesa.
+    /// </summary>
+    public static readonly TimeSpan InsideTimeout = TimeSpan.FromSeconds(5);
 
     /// <param name="myAddress">Indirizzo VPN di questo PC (dal profilo): serve a riconoscersi nell'elenco.</param>
     /// <param name="profileAddress">Indirizzo del PC nel profilo VPN salvato (anche con la VPN spenta): serve a spostare il PC nel cambio utente.</param>
     /// <param name="handler">Solo le prove: risposte finte al posto della rete.</param>
     /// <param name="login">Solo le prove: accesso finto per i riaccessi automatici.</param>
+    /// <param name="tunnelUp">Il tunnel di questo PC è collegato (acceso e con un handshake recente): solo allora c'è l'elenco dei PC.</param>
+    /// <param name="insideUrl">Il server visto da dentro la VPN (predefinito <see cref="VpnDefaults.InsideServerUrl"/>).</param>
+    /// <param name="log">Il registro dell'icona (servizio.log).</param>
     public NetworkBackend(Func<string> myAddress, string? workFolder = null, string? appDataFolder = null,
         Func<string>? profileAddress = null, HttpMessageHandler? handler = null,
-        Func<SyncState, string, CancellationToken, Task<string>>? login = null)
+        Func<SyncState, string, CancellationToken, Task<string>>? login = null, Func<bool>? tunnelUp = null,
+        string? insideUrl = null, Action<string>? log = null)
     {
         _workFolder = workFolder ?? ClientConfigApplier.DefaultWorkFolder();
         _rdpManagerState = VpnAccount.RdpManagerStatePath(appDataFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
@@ -33,8 +47,17 @@ internal sealed class NetworkBackend : IVpnFileSession
         _profileAddress = profileAddress ?? (() => "");
         _handler = handler;
         _login = login;
+        _tunnelUp = tunnelUp ?? (() => false);
+        _insideUrl = insideUrl ?? VpnDefaults.InsideServerUrl;
+        _log = log;
         _session = NewSession();
     }
+
+    /// <summary>Il tunnel di questo PC è collegato: l'elenco dei PC e la plancia web si possono aprire (dall'indirizzo interno).</summary>
+    public bool TunnelUp => _tunnelUp();
+
+    /// <summary>Il server visto da dentro la VPN: lì si apre la plancia web («Amministrazione»).</summary>
+    public string InsideUrl => _insideUrl;
 
     private string OwnStatePath => VpnAccount.OwnStatePath(_workFolder);
 
@@ -92,19 +115,76 @@ internal sealed class NetworkBackend : IVpnFileSession
         }
     }
 
-    public async Task<IReadOnlyList<VpnDashboardDevice>> GetDevicesAsync(CancellationToken ct = default)
+    /// <summary>
+    /// L'elenco dei PC della rete: dalla 2.10.2 solo dall'indirizzo interno (<see cref="InsideUrl"/>, con lo stesso token) e
+    /// solo con il tunnel di questo PC collegato, perché rdpm-sync 1.6.0 non lo dà a chi arriva da Internet. Null = niente
+    /// elenco: VPN non collegata, indirizzo interno che non risponde, oppure server che da lì risponde <c>vpnRequired</c>
+    /// (scritto una volta nel registro). Mai dall'indirizzo pubblico. L'indirizzo del server nella sua rete
+    /// (<see cref="ServerLanLoaded"/>) arriva invece anche col tunnel giù: con l'elenco dall'indirizzo interno, altrimenti
+    /// da quello pubblico, che lo dà a tutti.
+    /// </summary>
+    public async Task<IReadOnlyList<VpnDashboardDevice>?> GetDevicesAsync(CancellationToken ct = default)
     {
-        var overview = await CallAsync(async (token, c) =>
+        if (_tunnelUp() && await InsideOverviewAsync(ct) is { } inside)
         {
-            using var client = new VpnDashboardClient(Account.ServerUrl, _handler);
-            return await client.GetOverviewAsync(token, c);
-        }, ct);
-        var devices = overview.Devices;
-        var rows = VpnDashboardModel.FromDevices(devices, DateTimeOffset.UtcNow).Rows;
-        _deviceName = PlanciaModel.DeviceName(rows, MyAddress, Environment.MachineName);
+            ServerLanLoaded?.Invoke(inside.LanEndpoint);
+            if (!inside.VpnRequired)
+            {
+                _vpnNotRecognizedLogged = false;
+                DevicesLoaded?.Invoke(inside.Devices);
+                return inside.Devices;
+            }
+            if (!_vpnNotRecognizedLogged)
+            {
+                _vpnNotRecognizedLogged = true;
+                _log?.Invoke("Elenco dei PC: dall'indirizzo interno il server non riconosce la VPN (vpnRequired): niente elenco.");
+            }
+            return null;
+        }
+        await LoadServerLanAsync(ct);
+        return null;
+    }
+
+    /// <summary>L'elenco dall'indirizzo interno; null se non risponde (tunnel appena caduto, rete del tunnel che non arriva al server).</summary>
+    private async Task<VpnDashboardOverview?> InsideOverviewAsync(CancellationToken ct)
+    {
+        try
+        {
+            return await CallAsync(async (token, c) =>
+            {
+                using var client = new VpnDashboardClient(_insideUrl, _handler, InsideTimeout);
+                return await client.GetOverviewAsync(token, c);
+            }, ct);
+        }
+        catch (SyncUnreachableException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Senza elenco: solo l'indirizzo del server nella sua rete, dall'indirizzo pubblico (il servizio lo segue anche col tunnel
+    /// giù, per esempio quando il server ha cambiato macchina). L'elenco che un server più vecchio della 1.6.0 dà ancora da lì
+    /// non si guarda nemmeno. Server che non risponde o con un errore: si riprova al prossimo giro (un accesso rifiutato e la
+    /// password cambiata invece arrivano a chi chiama, come prima).
+    /// </summary>
+    private async Task LoadServerLanAsync(CancellationToken ct)
+    {
+        VpnDashboardOverview overview;
+        try
+        {
+            overview = await CallAsync(async (token, c) =>
+            {
+                using var client = new VpnDashboardClient(Account.ServerUrl, _handler);
+                return await client.GetOverviewAsync(token, c);
+            }, ct);
+        }
+        catch (Exception ex) when (ex is SyncUnreachableException
+                                       || ex is SyncServerException { Status: not System.Net.HttpStatusCode.Unauthorized })
+        {
+            return;
+        }
         ServerLanLoaded?.Invoke(overview.LanEndpoint);
-        DevicesLoaded?.Invoke(devices);
-        return devices;
     }
 
     /// <summary>Rinomina un PC del proprio account sul server (lo vedono così tutti i PC dell'account).</summary>
@@ -116,7 +196,7 @@ internal sealed class NetworkBackend : IVpnFileSession
             await client.RenameDeviceAsync(token, name, newName, c);
             return true;
         }, ct);
-        _deviceName = null; // se era questo PC, il nome per lo scambio di file si rilegge dall'elenco
+        _deviceName = null; // se era questo PC, il nome per lo scambio di file si rilegge dai PC dell'account
     }
 
     /// <summary>
@@ -172,15 +252,29 @@ internal sealed class NetworkBackend : IVpnFileSession
     /// </summary>
     public event Action<string>? ServerLanLoaded;
 
-    /// <summary>L'elenco dei PC è stato appena letto (dalla plancia o dall'occhiata dell'icona).</summary>
+    /// <summary>
+    /// L'elenco dei PC è stato appena letto (dalla plancia o dall'occhiata dell'icona): solo quello vero, arrivato dalla VPN.
+    /// Senza elenco non si chiama, così chi lo segue (avvisi dei PC seguiti, riconferma) non vede PC «spariti».
+    /// </summary>
     public event Action<IReadOnlyList<VpnDashboardDevice>>? DevicesLoaded;
 
-    /// <summary>Il nome di questo PC nella VPN; la prima volta lo si ricava dall'elenco del server.</summary>
+    /// <summary>
+    /// Il nome di questo PC nella VPN; la prima volta lo si ricava dai PC dell'account (<c>GET v1/vpn/devices</c>, pubblico),
+    /// per indirizzo: dalla 2.10.2 non dall'elenco di tutta la rete, che c'è solo con la VPN accesa. Se non c'è, il nome del
+    /// computer come lo registra la VPN.
+    /// </summary>
     private async Task<string> DeviceNameAsync(CancellationToken ct)
     {
         if (_deviceName is null)
-            await GetDevicesAsync(ct);
-        return _deviceName ?? VpnProvisioning.SafeName(Environment.MachineName);
+        {
+            var mine = await CallAsync(async (token, c) =>
+            {
+                using var client = new VpnDashboardClient(Account.ServerUrl, _handler);
+                return await client.GetAccountDevicesAsync(token, c);
+            }, ct);
+            _deviceName = PlanciaModel.DeviceName(mine, ThisPcAddress(), Environment.MachineName);
+        }
+        return _deviceName;
     }
 
     /// <summary>
@@ -352,7 +446,7 @@ internal sealed class NetworkBackend : IVpnFileSession
             // una password già rifiutata in questa sessione conta come cambiata anche se RdpManager non l'ha segnato nel suo file
             if (_session.IsStopped && !current.State.PasswordChanged && !current.State.CredentialsRejected)
                 current = current with { State = CopyRejected(current.State) };
-            var address = SwitchAddress();
+            var address = ThisPcAddress();
             try
             {
                 result = await AccountSwitch.RunAsync(current, url, username, password, address, OwnStatePath, _handler, ct);
@@ -367,9 +461,9 @@ internal sealed class NetworkBackend : IVpnFileSession
         return result;
     }
 
-    /// <summary>Indirizzo di questo PC per lo spostamento: prima quello del profilo, poi quello visto sulla scheda (adesso o l'ultima
-    /// volta), e se non c'è niente resta vuoto (allora si cerca per nome).</summary>
-    private string SwitchAddress()
+    /// <summary>Indirizzo di questo PC per lo spostamento e per il suo nome nella VPN: prima quello del profilo, poi quello visto
+    /// sulla scheda (adesso o l'ultima volta), e se non c'è niente resta vuoto (allora si cerca per nome).</summary>
+    private string ThisPcAddress()
     {
         if (_profileAddress() is { Length: > 0 } fromProfile)
             return fromProfile;
@@ -430,7 +524,7 @@ internal sealed class NetworkBackend : IVpnFileSession
         AccountSwitchResult result;
         try
         {
-            result = await AccountSwitch.FollowRdpManagerAsync(current, SyncState.Load(_rdpManagerState), SwitchAddress(), OwnStatePath,
+            result = await AccountSwitch.FollowRdpManagerAsync(current, SyncState.Load(_rdpManagerState), ThisPcAddress(), OwnStatePath,
                 _handler, ct);
         }
         catch (PasswordChangedException)

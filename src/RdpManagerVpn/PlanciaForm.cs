@@ -100,10 +100,16 @@ internal sealed class PlanciaForm : Form
     private readonly IUrlOpener _urlOpener;
     private string _adminHint = "";
     private bool _adminBusy;
+    private bool? _listTunnelUp; // com'era la VPN all'ultima occhiata: quando cambia l'elenco si rilegge subito
 
     // per le prove
     internal Button AdminButton => _admin;
     internal string AdminHint => _adminHint;
+
+    /// <summary>Per le prove: il messaggio al posto dell'elenco, il riepilogo in cima e quante righe ci sono.</summary>
+    internal string ListMessage => _message.Text;
+    internal string SummaryText => _summary.Text;
+    internal int RowCount => _rows.Count;
 
     private readonly ListView _list = new()
     {
@@ -421,8 +427,16 @@ internal sealed class PlanciaForm : Form
 
     private void OnHostChanged(object? sender, EventArgs e)
     {
-        if (!IsDisposed)
-            RefreshHeader();
+        if (IsDisposed)
+            return;
+        RefreshHeader();
+        // l'elenco c'è solo con la VPN collegata: quando si collega (o cade) lo si rilegge subito, non al giro dei 30 secondi
+        bool up = _net.TunnelUp;
+        if (up != _listTunnelUp && !_loading)
+        {
+            _listTunnelUp = up;
+            _ = LoadDevicesAsync(false);
+        }
     }
 
     // ── questo PC e aggiornamento ──
@@ -459,10 +473,11 @@ internal sealed class PlanciaForm : Form
     private void RefreshAccount()
     {
         var account = _net.Account;
-        // «Amministrazione» solo con l'account aperto: senza, disattivato col suggerimento
-        bool canAdmin = account.SignedIn && !_net.IsStopped;
+        // «Amministrazione» solo con l'account aperto e la VPN collegata (la plancia web si apre dall'indirizzo interno):
+        // altrimenti disattivato, col suggerimento del perché
+        var (canAdmin, hint) = WebAdmin.ButtonState(account.SignedIn && !_net.IsStopped, _net.TunnelUp);
         _admin.Enabled = canAdmin && !_adminBusy;
-        _adminHint = canAdmin ? WebAdmin.ButtonTip : WebAdmin.SignInHint;
+        _adminHint = hint;
         _admin.AccessibleDescription = _adminHint;
         _tips.SetToolTip(_admin, _adminHint);
         var view = PlanciaText.AccountView(account, _net.IsStopped, _net.CanFollowRdpManager);
@@ -580,7 +595,17 @@ internal sealed class PlanciaForm : Form
             BeginBusy("Aggiornamento dell'elenco…");
         try
         {
-            var devices = await _net.GetDevicesAsync(_closing.Token);
+            if (await _net.GetDevicesAsync(_closing.Token) is not { } devices)
+            {
+                // VPN non collegata (o indirizzo interno muto): niente elenco, mai dall'indirizzo pubblico, e nessun riepilogo
+                var off = VpnDashboardModel.VpnOff();
+                _rows = [];
+                _summary.Text = VpnDashboardModel.Summary(off);
+                ShowMessage(off.Message);
+                if (userAsked)
+                    SetStatus(off.Message);
+                return;
+            }
             var fromServer = VpnDashboardModel.FromDevices(devices, DateTimeOffset.UtcNow);
             // questo PC si vede in linea quando la sua VPN è accesa (lo sa lui prima del server)
             var view = fromServer with { Rows = PlanciaModel.WithThisPc(fromServer.Rows, _host.MyAddress, _host.IsOn) };
@@ -633,7 +658,8 @@ internal sealed class PlanciaForm : Form
         BeginBusy("Apro l'amministrazione…");
         try
         {
-            var result = await WebAdmin.OpenAsync(_net.Account, _net.CreateWebLinkAsync, _urlOpener, ct: _closing.Token);
+            var result = await WebAdmin.OpenAsync(_net.Account, _net.TunnelUp, _net.CreateWebLinkAsync, _urlOpener,
+                insideUrl: _net.InsideUrl, ct: _closing.Token);
             if (!IsDisposed)
                 SetStatus(result.Message);
         }

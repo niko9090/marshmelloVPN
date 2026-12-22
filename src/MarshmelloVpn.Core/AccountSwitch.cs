@@ -135,14 +135,20 @@ public static class AccountSwitch
             throw new InvalidOperationException(RdpManagerPasswordRefusedMessage, ex);
         }
 
-        // 2. questo PC è ancora del vecchio account? (solo sullo stesso server)
+        // 2. questo PC è ancora del vecchio account? (solo sullo stesso server) Dalla 2.10.2 lo si cerca fra i PC del vecchio
+        // account (GET v1/vpn/devices, pubblico), non nell'elenco di tutta la rete, che rdpm-sync 1.6.0 dà solo dentro la VPN.
+        // Non c'è: già nel nuovo account (uno spostamento di prima) oppure non si riconosce (PcNotFound).
         string? movedName = null;
         bool notFound = false;
         if (otherAccount)
         {
             string? device;
             using (var dashboard = new VpnDashboardClient(url, handler))
-                (device, notFound) = FindOldAccountDevice(await dashboard.GetDevicesAsync(login.Token, ct), myAddress, user);
+            {
+                device = FindThisPc(await OldAccountDevicesAsync(current, dashboard, http, ct), myAddress);
+                if (device is null)
+                    notFound = FindThisPc(await dashboard.GetAccountDevicesAsync(login.Token, ct), myAddress) is null;
+            }
             if (device is not null)
             {
                 var oldSecret = await OldSecretAsync(current, ct);
@@ -209,20 +215,47 @@ public static class AccountSwitch
         }
     }
 
-    /// <summary>Nome del PC di questo computer se è di un account diverso dal nuovo (null = niente da spostare). Si riconosce per
-    /// indirizzo e, se non c'è o non si trova, per nome (quello del computer, come nella plancia). <c>NotFound</c> = nessuna riga è
-    /// questo PC. Un proprietario sconosciuto (server vecchio) conta come «da spostare»: se non è del vecchio account il server risponde not_found.</summary>
-    private static (string? Device, bool NotFound) FindOldAccountDevice(IReadOnlyList<VpnDashboardDevice> devices, string myAddress, string newUser)
+    /// <summary>Il nome di questo computer fra i PC di un account (null = non c'è). Si riconosce per indirizzo e, se non c'è o non
+    /// si trova, per nome (quello del computer, come nella plancia).</summary>
+    private static string? FindThisPc(IReadOnlyList<VpnAccountDevice> devices, string myAddress)
     {
         var mine = Bare(myAddress);
         var row = mine.Length > 0 ? devices.FirstOrDefault(d => Bare(d.Address) == mine) : null;
         var safe = VpnProvisioning.SafeName(Environment.MachineName);
         row ??= devices.FirstOrDefault(d => string.Equals(d.Name, safe, StringComparison.OrdinalIgnoreCase));
-        if (row is null)
-            return (null, true);
-        if (row.Owner is not null && string.Equals(SyncCrypto.NormalizeUser(row.Owner), SyncCrypto.NormalizeUser(newUser), StringComparison.Ordinal))
-            return (null, false);
-        return (row.Name, false);
+        return row?.Name;
+    }
+
+    /// <summary>
+    /// I PC del vecchio account (<c>GET v1/vpn/devices</c>, solo i suoi): col token salvato e, se il server non lo accetta più,
+    /// con un accesso col segreto della password salvata (lo stesso che serve allo spostamento). Password salvata che non vale
+    /// più: <see cref="PasswordChangedException"/>, come per lo spostamento.
+    /// </summary>
+    private static async Task<IReadOnlyList<VpnAccountDevice>> OldAccountDevicesAsync(VpnAccount current, VpnDashboardClient dashboard,
+        SyncHttp http, CancellationToken ct)
+    {
+        if (PasswordProtector.TryUnprotect(current.State.ProtectedToken, out var saved) && !string.IsNullOrEmpty(saved))
+        {
+            try
+            {
+                return await dashboard.GetAccountDevicesAsync(saved, ct);
+            }
+            catch (SyncServerException ex) when (ex.Status == System.Net.HttpStatusCode.Unauthorized)
+            {
+                // token scaduto: un accesso col segreto, qui sotto
+            }
+        }
+        var secret = await OldSecretAsync(current, ct);
+        string token;
+        try
+        {
+            token = (await http.LoginAsync(current.Username, secret, Environment.MachineName, ct)).Token;
+        }
+        catch (SyncServerException ex) when (ex.Status == System.Net.HttpStatusCode.Unauthorized)
+        {
+            throw OldPasswordRefused(current);
+        }
+        return await dashboard.GetAccountDevicesAsync(token, ct);
     }
 
     private static string Bare(string address) => (address ?? "").Split('/', 2)[0].Trim();

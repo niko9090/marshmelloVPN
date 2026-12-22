@@ -52,15 +52,28 @@ public sealed class AccountTests : IDisposable
 
     private static string AuthOf(string user, string password) => SyncCrypto.Derive(user, password).AuthSecret;
 
-    /// <summary>Server finto: accesso del «nuovo», elenco della plancia con questo PC (10.66.0.5) del proprietario dato.</summary>
+    /// <summary>
+    /// Server finto: accesso del «nuovo» (token «tok-nuovo»), elenco della plancia con questo PC (STUDIO, 10.66.0.5) del
+    /// proprietario dato e ALTRO (10.66.0.9) del nuovo. I PC di un account (<c>GET v1/vpn/devices</c>, pubblico): col token
+    /// del nuovo quelli di <paramref name="newUser"/>, con ogni altro token (quello salvato del vecchio) quelli di
+    /// <paramref name="oldUser"/> (predefinito: il proprietario).
+    /// </summary>
     private static FakeHandler Server(string owner, string moveAnswer = """{"name":"STUDIO","address":"10.66.0.5/32"}""",
-        HttpStatusCode moveStatus = HttpStatusCode.OK, bool mustChange = false) => new((req, _) =>
+        HttpStatusCode moveStatus = HttpStatusCode.OK, bool mustChange = false, string? oldUser = null, string newUser = "nuovo") => new((req, _) =>
     {
         var path = req.RequestUri!.AbsolutePath;
         if (path.EndsWith("/v1/login"))
             return Json(HttpStatusCode.OK, $$"""{"token":"tok-nuovo","mustChangePassword":{{(mustChange ? "true" : "false")}},"generation":1}""");
         if (path.EndsWith("/v1/vpn/overview"))
             return Json(HttpStatusCode.OK, $$"""{"devices":[{"name":"STUDIO","address":"10.66.0.5","connected":true,"owner":"{{owner}}"},{"name":"ALTRO","address":"10.66.0.9","connected":false,"owner":"nuovo"}]}""");
+        if (path.EndsWith("/v1/vpn/devices") && req.Method == HttpMethod.Get)
+        {
+            var account = req.Headers.Authorization?.Parameter == "tok-nuovo" ? newUser : oldUser ?? owner;
+            var all = new[] { ("STUDIO", "10.66.0.5", owner), ("ALTRO", "10.66.0.9", "nuovo") };
+            return Json(HttpStatusCode.OK, JsonSerializer.Serialize(all
+                .Where(d => string.Equals(d.Item3, account, StringComparison.OrdinalIgnoreCase))
+                .Select(d => new { name = d.Item1, address = d.Item2 + "/32", publicKey = "chiave-" + d.Item1 })));
+        }
         if (path.EndsWith("/sposta"))
             return Json(moveStatus, moveAnswer);
         return new HttpResponseMessage(HttpStatusCode.NotFound);
@@ -88,6 +101,57 @@ public sealed class AccountTests : IDisposable
         Assert.True(PasswordProtector.TryUnprotect(saved.ProtectedPassword, out var pw));
         Assert.Equal("password-di-nuovo", pw);
         Assert.Equal("vecchio", SyncState.Load(PreviousPath).Username);
+    }
+
+    [Fact]
+    public async Task Cambio_utente_trova_il_PC_fra_quelli_del_vecchio_account_anche_con_la_VPN_spenta()
+    {
+        State("vecchio").Save(OwnPath);
+        var handler = Server("vecchio");
+        var net = NewBackend(handler, tunnelUp: false);
+
+        var result = await net.SwitchUserAsync(Url, "nuovo", "password-di-nuovo");
+
+        Assert.Equal(new AccountSwitchResult(true, "STUDIO", false), result);
+        // non dall'elenco di tutta la rete (solo dentro la VPN), ma dai PC del vecchio account, col suo token salvato
+        Assert.DoesNotContain(handler.Requests, r => r.Path.EndsWith("/v1/vpn/overview"));
+        var mine = Assert.Single(handler.Requests, r => r.Path.EndsWith("/v1/vpn/devices") && r.Method == HttpMethod.Get);
+        Assert.Equal("Bearer token-salvato", mine.Auth);
+    }
+
+    [Fact]
+    public async Task Cambio_utente_col_token_del_vecchio_scaduto_rifa_l_accesso_del_vecchio_per_trovare_il_PC()
+    {
+        State("vecchio").Save(OwnPath);
+        var handler = new FakeHandler((req, body) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            var token = req.Headers.Authorization?.Parameter;
+            if (path.EndsWith("/v1/login"))
+                return Json(HttpStatusCode.OK, body!.Contains("\"vecchio\"", StringComparison.Ordinal)
+                    ? """{"token":"tok-vecchio","mustChangePassword":false,"generation":1}"""
+                    : """{"token":"tok-nuovo","mustChangePassword":false,"generation":1}""");
+            if (path.EndsWith("/v1/vpn/devices") && req.Method == HttpMethod.Get)
+                return token switch
+                {
+                    "token-salvato" => Json(HttpStatusCode.Unauthorized, """{"error":"unauthorized","message":"scaduto"}"""),
+                    "tok-vecchio" => Json(HttpStatusCode.OK, """[{"name":"STUDIO","address":"10.66.0.5/32","publicKey":"chiave"}]"""),
+                    _ => Json(HttpStatusCode.OK, "[]"),
+                };
+            if (path.EndsWith("/sposta"))
+                return Json(HttpStatusCode.OK, """{"name":"STUDIO","address":"10.66.0.5/32"}""");
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var result = await AccountSwitch.RunAsync(
+            VpnAccount.Resolve(OwnPath, RdpPath), Url, "nuovo", "password-di-nuovo", "10.66.0.5", OwnPath, handler);
+
+        Assert.Equal(new AccountSwitchResult(true, "STUDIO", false), result);
+        var oldLogin = Assert.Single(handler.Requests, r => r.Path.EndsWith("/v1/login") && r.Body!.Contains("\"vecchio\""));
+        using (var login = JsonDocument.Parse(oldLogin.Body!))
+            Assert.Equal(AuthOf("vecchio", "password-di-vecchio"), login.RootElement.GetProperty("password").GetString());
+        Assert.Contains(handler.Requests, r => r.Path.EndsWith("/v1/vpn/devices") && r.Auth == "Bearer tok-vecchio");
+        Assert.Equal("nuovo", SyncState.Load(OwnPath).Username);
     }
 
     [Fact]
@@ -140,7 +204,7 @@ public sealed class AccountTests : IDisposable
     public async Task Se_il_PC_non_e_del_vecchio_account_si_cambia_e_basta()
     {
         State("vecchio").Save(OwnPath);
-        var handler = Server("nuovo"); // il PC risulta già del nuovo account
+        var handler = Server("nuovo", oldUser: "vecchio"); // il PC risulta già del nuovo account
         var result = await AccountSwitch.RunAsync(
             VpnAccount.Resolve(OwnPath, RdpPath), Url, "nuovo", "password-di-nuovo", "10.66.0.5", OwnPath, handler);
 
@@ -154,7 +218,7 @@ public sealed class AccountTests : IDisposable
     public async Task Cambio_utente_con_password_provvisoria_lo_segnala()
     {
         State("vecchio").Save(OwnPath);
-        var handler = Server("nuovo", mustChange: true);
+        var handler = Server("nuovo", mustChange: true, oldUser: "vecchio");
         var result = await AccountSwitch.RunAsync(
             VpnAccount.Resolve(OwnPath, RdpPath), Url, "nuovo", "password-di-nuovo", "10.66.0.5", OwnPath, handler);
         Assert.True(result.MustChangePassword);
@@ -334,9 +398,11 @@ public sealed class AccountTests : IDisposable
 
     // ───────────── plancia (2.3.0): accesso, menu dell'account, password cambiata ─────────────
 
+    /// <param name="tunnelUp">La VPN di questo PC è collegata (l'elenco dei PC si legge solo così, dall'indirizzo interno).</param>
     private NetworkBackend NewBackend(FakeHandler? handler = null, Func<SyncState, string, CancellationToken, Task<string>>? login = null,
-        string profileAddress = "10.66.0.5") =>
-        new(() => "", Path.Combine(_dir, "RdpManagerVPN"), Path.Combine(_dir, "Roaming"), () => profileAddress, handler, login);
+        string profileAddress = "10.66.0.5", bool tunnelUp = true) =>
+        new(() => "", Path.Combine(_dir, "RdpManagerVPN"), Path.Combine(_dir, "Roaming"), () => profileAddress, handler, login,
+            tunnelUp: () => tunnelUp);
 
     private sealed class FakeHost(NetworkBackend net, string folder) : IPlanciaHost
     {
@@ -449,6 +515,43 @@ public sealed class AccountTests : IDisposable
     }
 
     [Fact]
+    public void Amministrazione_con_la_VPN_spenta_e_disattivata_col_suggerimento()
+    {
+        State("utente").Save(OwnPath);
+        using var form = NewPlancia(NewBackend(tunnelUp: false));
+
+        Assert.False(form.AdminButton.Enabled);
+        Assert.Equal("Si apre solo con la VPN accesa", form.AdminHint);
+        Assert.Equal(form.AdminHint, form.AdminButton.AccessibleDescription);
+    }
+
+    [Fact]
+    public async Task Plancia_con_la_VPN_spenta_niente_elenco_e_niente_riepilogo_poi_con_la_VPN_l_elenco()
+    {
+        State("utente").Save(OwnPath);
+        bool up = false;
+        // due PC spenti: l'occhiata dell'icona non prova a chiedere «info» a nessuno
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath.EndsWith("/v1/vpn/overview")
+            ? Json(HttpStatusCode.OK, """{"devices":[{"name":"STUDIO","address":"10.66.0.5","connected":false},{"name":"ALTRO","address":"10.66.0.9","connected":false}]}""")
+            : new HttpResponseMessage(HttpStatusCode.NotFound));
+        var net = new NetworkBackend(() => "", Path.Combine(_dir, "RdpManagerVPN"), Path.Combine(_dir, "Roaming"), () => "10.66.0.5",
+            handler, tunnelUp: () => up);
+        using var form = NewPlancia(net);
+
+        await form.LoadDevicesAsync(userAsked: false);
+
+        Assert.Equal("L'elenco dei PC si vede solo con la VPN accesa: premi «Connetti».", form.ListMessage);
+        Assert.Equal("", form.SummaryText);
+        Assert.Equal(0, form.RowCount);
+
+        up = true; // «Connetti»: il tunnel si collega
+        await form.LoadDevicesAsync(userAsked: false);
+
+        Assert.Equal(2, form.RowCount);
+        Assert.Equal("0 di 2 PC in linea", form.SummaryText);
+    }
+
+    [Fact]
     public void Il_menu_dell_account_non_ha_Esci()
     {
         State("mario").Save(OwnPath);
@@ -523,6 +626,7 @@ public sealed class AccountTests : IDisposable
         net.Reload();
         var devices = await net.GetDevicesAsync();
 
+        Assert.NotNull(devices);
         Assert.NotEmpty(devices);
         Assert.Equal(1, logins);
         await net.GetDevicesAsync();
@@ -675,6 +779,11 @@ public sealed class AccountTests : IDisposable
             return Json(HttpStatusCode.OK, """{"token":"tok-nuovo","mustChangePassword":false,"generation":1}""");
         if (path.EndsWith("/v1/vpn/overview"))
             return Json(HttpStatusCode.OK, $$"""{"devices":[{"name":"{{deviceName}}","address":"{{address}}","connected":true,"owner":"{{owner}}"}]}""");
+        // i PC di un account: col token del nuovo nessuno (il PC è del proprietario dato), col token salvato del vecchio questo
+        if (path.EndsWith("/v1/vpn/devices") && req.Method == HttpMethod.Get)
+            return Json(HttpStatusCode.OK, req.Headers.Authorization?.Parameter == "tok-nuovo"
+                ? "[]"
+                : $$"""[{"name":"{{deviceName}}","address":"{{address}}/32","publicKey":"chiave"}]""");
         if (path.EndsWith("/sposta"))
             return Json(HttpStatusCode.OK, $$"""{"name":"{{deviceName}}","address":"{{address}}/32"}""");
         return new HttpResponseMessage(HttpStatusCode.NotFound);
@@ -912,7 +1021,8 @@ public sealed class AccountTests : IDisposable
     public async Task Cambio_utente_con_not_found_non_dice_Fatto()
     {
         State("vecchio").Save(OwnPath);
-        var handler = Server("terzo", """{"error":"not_found","message":"PC non trovato nel vecchio account."}""", HttpStatusCode.NotFound);
+        var handler = Server("terzo", """{"error":"not_found","message":"PC non trovato nel vecchio account."}""", HttpStatusCode.NotFound,
+            oldUser: "vecchio"); // il PC è di un terzo account: né fra i PC del vecchio né fra quelli del nuovo
 
         var result = await AccountSwitch.RunAsync(
             VpnAccount.Resolve(OwnPath, RdpPath), Url, "nuovo", "password-di-nuovo", "10.66.0.5", OwnPath, handler);

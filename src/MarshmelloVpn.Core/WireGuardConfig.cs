@@ -11,6 +11,13 @@ public static class VpnDefaults
     public const string DefaultEndpoint = "";
     public const string Network = "10.66.0.0/24";
     public const string ServerAddress = "10.66.0.1";
+
+    /// <summary>
+    /// rdpm-sync visto da dentro la VPN (senza il proxy HTTPS: il tunnel cifra già). Dalla 2.10.2 l'elenco dei PC della rete
+    /// e la plancia web si leggono solo da qui: rdpm-sync 1.6.0 non li dà a chi arriva da Internet.
+    /// </summary>
+    public const string InsideServerUrl = "http://" + ServerAddress + ":8787";
+
     public const int Keepalive = 25;
     public const string TunnelName = "RdpManager";
 }

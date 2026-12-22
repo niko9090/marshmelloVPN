@@ -12,7 +12,8 @@ dal PC dell'assistenza si raggiunge in desktop remoto anche quando il PC è fuor
 - **collegamento di riserva via HTTPS**: se la rete blocca WireGuard (certi firewall aziendali lo riconoscono e lo
   fermano), il tunnel passa da solo dentro una connessione HTTPS verso il server di sincronizzazione e lo stato dice «via
   HTTPS». Serve il server rdpm-sync 1.3.0 o più nuovo; con un server più vecchio tutto funziona come prima;
-- la **plancia** (doppio clic sull'icona) mostra questo PC e tutti i PC della rete, in linea o no, con desktop remoto
+- la **plancia** (doppio clic sull'icona) mostra, con la VPN accesa, questo PC e tutti i PC della rete, in linea o no
+  (l'elenco si legge solo dentro la VPN), con desktop remoto
   (in RdpManager 1.22+ con le credenziali salvate, altrimenti con Connessione Desktop remoto), invio di file (anche
   trascinandoli) e di testi, cartelle condivise, verifica del collegamento, accensione da lontano (Wake-on-LAN tramite un
   PC acceso della stessa rete), avvisi quando un PC si accende o si spegne e copia dell'indirizzo; i file mandati dagli
@@ -24,7 +25,8 @@ dal PC dell'assistenza si raggiunge in desktop remoto anche quando il PC è fuor
   nome dell'account si **cambia utente** (il PC passa al nuovo account, la VPN resta accesa) e si **cambia password**;
   dopo una password provvisoria data dall'amministratore si sceglie la propria, e se la password è cambiata altrove la
   plancia chiede di accedere di nuovo. **«Amministrazione»** apre nel browser la plancia web del server con l'accesso
-  già fatto (server rdpm-sync 1.5.0; con uno più vecchio si apre la pagina di accesso);
+  già fatto, dall'indirizzo interno e quindi solo con la VPN accesa (server rdpm-sync 1.5.0; con uno più vecchio si apre
+  la pagina di accesso);
 - **nomi al posto dei numeri**: con la VPN collegata ogni PC si raggiunge come `nome.vpn` (il servizio li scrive in una
   sezione sua del file hosts e li toglie a VPN spenta);
 - **uscita da casa** (facoltativa): tutto il traffico verso Internet passa dal server; se il server non lo permette si
