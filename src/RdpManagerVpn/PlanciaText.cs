@@ -20,6 +20,20 @@ public static class PlanciaText
         _ => "La VPN si sta collegando al server…",
     };
 
+    /// <summary>
+    /// Lo stato di questo PC nella sua riga dell'elenco quando la VPN non è collegata, dal testo di base dello stato
+    /// (<see cref="ClientStatusText.Describe"/>): le stesse parole della plancia di Android.
+    /// </summary>
+    public static string ThisPcNotHere(string statusText) => statusText switch
+    {
+        "Non connesso" or "Servizio non installato" => "VPN spenta",
+        "Non collegato: il server non risponde" or "Server non raggiungibile" or ClientStatusText.ServerNotFound
+            => "Non collegato: il server non risponde",
+        "Disconnessione in corso…" => "Mi scollego…",
+        "Errore del servizio" => "Non collegato: errore della VPN",
+        _ => "Mi collego…",
+    };
+
     private static string ConnectedDetails(string address, VpnStatus? status, DateTime nowUtc)
     {
         var first = $"Indirizzo VPN {(address.Length > 0 ? address : "—")}" + (status?.LastHandshakeUtc is { } hs

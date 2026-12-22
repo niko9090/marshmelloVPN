@@ -26,12 +26,15 @@ public static class PlanciaModel
     }
 
     /// <summary>
-    /// La riga di questo PC come la si vede da qui: in linea quando la VPN di questo PC è accesa (il server lo saprebbe solo
-    /// al prossimo contatto, e da qui lo si sa già), «VPN spenta» altrimenti. Le altre righe restano come le dà il server.
+    /// La riga di questo PC come la si vede da qui: in linea quando la VPN di questo PC è collegata (il server lo saprebbe
+    /// solo al prossimo contatto, e da qui lo si sa già); altrimenti <paramref name="notHereText"/>, il perché con le parole
+    /// di Android («VPN spenta», «Mi collego…», «Non collegato: il server non risponde»…). Le altre righe restano come le dà
+    /// il server.
     /// </summary>
-    public static IReadOnlyList<VpnDashboardRow> WithThisPc(IEnumerable<VpnDashboardRow> rows, string myAddress, bool tunnelOn) =>
+    public static IReadOnlyList<VpnDashboardRow> WithThisPc(IEnumerable<VpnDashboardRow> rows, string myAddress, bool tunnelOn,
+        string notHereText = "VPN spenta") =>
         rows.Select(r => IsThisPc(r, myAddress)
-            ? r with { Connected = tunnelOn, StateText = tunnelOn ? "In linea · sei qui" : "VPN spenta", LastContactText = tunnelOn ? "adesso" : r.LastContactText }
+            ? r with { Connected = tunnelOn, StateText = tunnelOn ? "In linea · sei qui" : notHereText, LastContactText = tunnelOn ? "adesso" : r.LastContactText }
             : r).ToList();
 
     /// <summary>Si può rinominare (o togliere) solo un PC del proprio account; con un server vecchio (senza proprietario) no.</summary>

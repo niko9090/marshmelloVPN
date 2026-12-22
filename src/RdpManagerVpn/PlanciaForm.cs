@@ -607,8 +607,12 @@ internal sealed class PlanciaForm : Form
                 return;
             }
             var fromServer = VpnDashboardModel.FromDevices(devices, DateTimeOffset.UtcNow);
-            // questo PC si vede in linea quando la sua VPN è accesa (lo sa lui prima del server)
-            var view = fromServer with { Rows = PlanciaModel.WithThisPc(fromServer.Rows, _host.MyAddress, _host.IsOn) };
+            // questo PC si vede in linea quando la sua VPN è collegata (lo sa lui prima del server); altrimenti il perché,
+            // con le parole di Android
+            var view = fromServer with
+            {
+                Rows = PlanciaModel.WithThisPc(fromServer.Rows, _host.MyAddress, _net.TunnelUp, PlanciaText.ThisPcNotHere(_host.StatusText)),
+            };
             _rows = PlanciaModel.Ordered(view.Rows, _host.MyAddress);
             _summary.Text = VpnDashboardModel.Summary(view);
             if (view.Status == VpnDashboardStatus.Empty)

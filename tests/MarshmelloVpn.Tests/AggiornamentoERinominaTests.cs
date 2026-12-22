@@ -174,7 +174,23 @@ public sealed class AggiornamentoERinominaTests : IDisposable
         Assert.Equal("VPN spenta", off[0].StateText);
         // senza indirizzo (VPN mai configurata) nessuna riga è «questo PC»
         Assert.Equal(rows, PlanciaModel.WithThisPc(rows, "", tunnelOn: true));
+
+        var connecting = PlanciaModel.WithThisPc(rows, "10.66.0.9", tunnelOn: false, notHereText: "Mi collego…");
+        Assert.False(connecting[0].Connected);
+        Assert.Equal("Mi collego…", connecting[0].StateText);
     }
+
+    [Theory]
+    [InlineData("Non connesso", "VPN spenta")]
+    [InlineData("Servizio non installato", "VPN spenta")]
+    [InlineData("Connessione in corso…", "Mi collego…")]
+    [InlineData("Non collegato: il server non risponde", "Non collegato: il server non risponde")]
+    [InlineData("Server non raggiungibile", "Non collegato: il server non risponde")]
+    [InlineData(ClientStatusText.ServerNotFound, "Non collegato: il server non risponde")]
+    [InlineData("Disconnessione in corso…", "Mi scollego…")]
+    [InlineData("Errore del servizio", "Non collegato: errore della VPN")]
+    public void Questo_PC_non_collegato_dice_perche_con_le_parole_di_Android(string status, string expected) =>
+        Assert.Equal(expected, PlanciaText.ThisPcNotHere(status));
 
     [Fact]
     public void Si_rinominano_solo_i_PC_del_proprio_account_e_si_tolgono_solo_quelli_spenti()
