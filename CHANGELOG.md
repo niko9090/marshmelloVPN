@@ -1,6 +1,6 @@
 # Novità di marshmelloVPN
 
-## Non pubblicata
+## 2.10.3
 
 **L'elenco dei PC non passa più dal proxy di Windows**
 - Con un proxy impostato in Windows (succede in azienda) l'elenco dei PC non passava dalla VPN. Adesso dall'indirizzo
