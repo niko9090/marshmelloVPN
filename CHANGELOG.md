@@ -1,6 +1,6 @@
 # Novità di marshmelloVPN
 
-## Non pubblicata
+## 2.10.2
 
 **«Riconnetti da solo» non c'è più: la VPN accesa si rimette sempre in piedi da sola**
 - La voce è sparita dal menu dell'icona. Con la spunta tolta succedevano cose che nessuno voleva: un'accensione fallita
