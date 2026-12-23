@@ -55,6 +55,7 @@ public sealed class ElencoSoloDallaVpnTests : IDisposable
             """;
 
         public bool InsideDown;
+        public bool InsideUnauthorized;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -63,6 +64,11 @@ public sealed class ElencoSoloDallaVpnTests : IDisposable
             bool inside = uri.Authority == InsideHost;
             if (inside && InsideDown)
                 throw new HttpRequestException("Nessuna risposta dall'indirizzo interno.");
+            if (inside && InsideUnauthorized)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                {
+                    Content = new StringContent("""{"error":"unauthorized"}""", Encoding.UTF8, "application/json"),
+                });
             return Task.FromResult(uri.AbsolutePath switch
             {
                 "/v1/vpn/overview" => Json(inside ? InsideOverview : PublicOverview),
@@ -182,6 +188,35 @@ public sealed class ElencoSoloDallaVpnTests : IDisposable
         Assert.Equal(0, loaded);
         Assert.Single(Overviews(inside: true));
         Assert.Equal(["192.0.2.20:51820"], lan); // dall'indirizzo pubblico, solo questo
+    }
+
+    [Fact]
+    public void LIndirizzoInterno_NonUsaIlProxyDiSistema()
+    {
+        using var handler = NetworkBackend.CreateInsideHandler();
+
+        Assert.False(handler.UseProxy); // il proxy di Windows non arriva a 10.66.0.1 e vedrebbe il token in chiaro
+    }
+
+    [Fact]
+    public async Task IndirizzoInterno_401_NonFaRifareLAccesso_EValeComeVpnNonRiconosciuta()
+    {
+        _tunnelUp = true;
+        _server.InsideUnauthorized = true;
+        int logins = 0;
+        var net = new NetworkBackend(() => "", Path.Combine(_dir, "lavoro"), Path.Combine(_dir, "appdata"), () => "10.66.0.5", _server,
+            login: (_, _, _) => { logins++; return Task.FromResult("token-nuovo"); }, tunnelUp: () => _tunnelUp, log: _log.Add);
+        int loaded = 0;
+        net.DevicesLoaded += _ => loaded++;
+
+        Assert.Null(await net.GetDevicesAsync());
+        Assert.Null(await net.GetDevicesAsync());
+
+        Assert.Equal(0, logins); // chi risponde dall'indirizzo interno non ottiene un token nuovo
+        Assert.Equal(0, loaded);
+        Assert.Equal(2, Overviews(inside: true).Count()); // una sola richiesta per giro, senza secondo tentativo
+        Assert.All(Overviews(inside: true), r => Assert.Equal("Bearer token-salvato", r.Auth));
+        Assert.Contains("non riconosce la VPN", Assert.Single(_log), StringComparison.Ordinal);
     }
 
     [Fact]

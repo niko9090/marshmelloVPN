@@ -81,11 +81,12 @@ internal sealed class NetworkBackend : IVpnFileSession
     public event Action<string>? PasswordStopped;
 
     /// <summary>Le chiamate al server passano da qui: se la password non vale più si avvisa una volta e l'eccezione prosegue.</summary>
-    private async Task<T> CallAsync<T>(Func<string, CancellationToken, Task<T>> call, CancellationToken ct)
+    private async Task<T> CallAsync<T>(Func<string, CancellationToken, Task<T>> call, CancellationToken ct,
+        bool renewOnUnauthorized = true)
     {
         try
         {
-            return await _session.CallAsync(call, ct);
+            return await _session.CallAsync(call, ct, renewOnUnauthorized);
         }
         catch (PasswordChangedException ex)
         {
@@ -150,17 +151,36 @@ internal sealed class NetworkBackend : IVpnFileSession
     {
         try
         {
+            // Senza proxy di sistema (<see cref="InsideHandler"/>) e senza nuovo accesso su 401: da quell'indirizzo non si prende un token.
             return await CallAsync(async (token, c) =>
             {
-                using var client = new VpnDashboardClient(_insideUrl, _handler, InsideTimeout);
+                using var client = new VpnDashboardClient(_insideUrl, _handler ?? InsideHandler, InsideTimeout);
                 return await client.GetOverviewAsync(token, c);
-            }, ct);
+            }, ct, renewOnUnauthorized: false);
         }
         catch (SyncUnreachableException)
         {
             return null;
         }
+        catch (SyncServerException ex) when (ex.Status == System.Net.HttpStatusCode.Unauthorized)
+        {
+            // vale come «il server non riconosce la VPN»: niente elenco (l'accesso, se scaduto, si rinnova dall'indirizzo pubblico)
+            if (!_vpnNotRecognizedLogged)
+            {
+                _vpnNotRecognizedLogged = true;
+                _log?.Invoke("Elenco dei PC: dall'indirizzo interno il server risponde 401: non riconosce la VPN, niente elenco.");
+            }
+            return null;
+        }
     }
+
+    /// <summary>
+    /// Il collegamento all'indirizzo interno della VPN (HTTP, col token): mai dal proxy di sistema, che in azienda porterebbe
+    /// la richiesta, in chiaro e col token, a un proxy che non arriva a quell'indirizzo.
+    /// </summary>
+    internal static SocketsHttpHandler CreateInsideHandler() => new() { UseProxy = false, PooledConnectionLifetime = TimeSpan.FromMinutes(2) };
+
+    private static readonly SocketsHttpHandler InsideHandler = CreateInsideHandler();
 
     /// <summary>
     /// Senza elenco: solo l'indirizzo del server nella sua rete, dall'indirizzo pubblico (il servizio lo segue anche col tunnel

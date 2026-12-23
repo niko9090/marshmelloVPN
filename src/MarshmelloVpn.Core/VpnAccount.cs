@@ -97,7 +97,9 @@ public sealed class VpnAccountSession
     /// <exception cref="PasswordChangedException">La password salvata non vale più: niente più accessi automatici.</exception>
     /// <exception cref="SyncServerException">Rifiutato dal server (anche dopo il nuovo accesso).</exception>
     /// <exception cref="SyncUnreachableException">Il server non risponde.</exception>
-    public async Task<T> CallAsync<T>(Func<string, CancellationToken, Task<T>> call, CancellationToken ct = default)
+    /// <param name="renewOnUnauthorized">Falso per l'indirizzo interno della VPN: un 401 da lì non fa rifare l'accesso (chi risponde su quell'indirizzo non deve poter ottenere un token nuovo) e arriva a chi chiama.</param>
+    public async Task<T> CallAsync<T>(Func<string, CancellationToken, Task<T>> call, CancellationToken ct = default,
+        bool renewOnUnauthorized = true)
     {
         if (!Account.SignedIn)
             throw new InvalidOperationException("Per vedere i PC della rete serve l'accesso all'account.");
@@ -108,7 +110,7 @@ public sealed class VpnAccountSession
         {
             return await call(token, ct);
         }
-        catch (SyncServerException ex) when (ex.Status == HttpStatusCode.Unauthorized)
+        catch (SyncServerException ex) when (renewOnUnauthorized && ex.Status == HttpStatusCode.Unauthorized)
         {
             token = await RenewAsync(token, ct);
             return await call(token, ct);

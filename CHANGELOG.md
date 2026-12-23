@@ -1,5 +1,13 @@
 # Novità di marshmelloVPN
 
+## Non pubblicata
+
+**L'elenco dei PC non passa più dal proxy di Windows**
+- Con un proxy impostato in Windows (succede in azienda) l'elenco dei PC non passava dalla VPN. Adesso dall'indirizzo
+  interno della VPN si va sempre diretti, senza proxy.
+- Se da quell'indirizzo il server risponde «accesso non valido», conta come «il server non riconosce la VPN»: niente
+  elenco e niente nuovo accesso da lì.
+
 ## 2.10.2
 
 **«Riconnetti da solo» non c'è più: la VPN accesa si rimette sempre in piedi da sola**
